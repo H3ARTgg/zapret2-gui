@@ -850,7 +850,15 @@ impl Supervisor {
             if *state == SupervisorState::Running {
                 let active = self.active_strategy.read().clone();
                 let requested = strategy_id.clone().unwrap_or_else(|| "flowseal-alt".into());
-                if active.as_deref() == Some(&requested) && custom_args.is_none() {
+                // Same preset already running is a no-op — but only when
+                // the running engine IS that preset: a custom-args launch
+                // reports its carrier strategy id too (probe cycles,
+                // one-off runs), and switching back to the plain preset
+                // must really restart, or the custom arguments stay.
+                if active.as_deref() == Some(&requested)
+                    && custom_args.is_none()
+                    && !self.active_custom_args.load(Ordering::SeqCst)
+                {
                     return Ok(());
                 }
                 *state = SupervisorState::Starting;
@@ -1780,9 +1788,15 @@ impl Supervisor {
         if args.iter().any(|a| a == "--lua-desync=drop") {
             return QuicKillSwitch::AlreadyDropping;
         }
-        let Some(insert_at) = args.iter().position(|a| a.starts_with("--filter-")) else {
+        let Some(mut insert_at) = args.iter().position(|a| a.starts_with("--filter-")) else {
             return QuicKillSwitch::NoFilters;
         };
+        // The first section may open with its own name (after
+        // merge_leading_empty_profile): put the drop profile in front of
+        // that name, so the name stays with the section it labels.
+        if insert_at > 0 && args[insert_at - 1].starts_with("--name=") {
+            insert_at -= 1;
+        }
         let mut saw_wf_udp = false;
         for arg in args.iter_mut() {
             let spec = arg
@@ -2754,6 +2768,16 @@ impl Supervisor {
         // `--dpi-desync=fake,multisplit`, `--dpi-desync-cutoff=...` pass through).
         let mut final_args = Self::normalize_desync_blob_args(&final_args, &binaries.bin_dir);
 
+        // An empty first profile swallows every packet (see
+        // merge_leading_empty_profile): fold it into the first real
+        // section before anything below looks for section positions.
+        if Self::merge_leading_empty_profile(&mut final_args) {
+            self.log(
+                "info",
+                "Leading empty engine profile merged into the first section",
+            );
+        }
+
         // QUIC→TCP mode: drop UDP/443 at the engine so browsers fall
         // back to TCP instead of hanging on broken QUIC. The injection
         // is a no-op for Flowseal (winws has no Lua) and for custom
@@ -2781,6 +2805,69 @@ impl Supervisor {
         }
 
         Ok(final_args)
+    }
+
+    /// Options that belong to a desync profile (as opposed to engine-wide
+    /// switches such as --lua-init, --blob, --wf-*, --debug, --ipcache-*).
+    const PROFILE_SCOPED_PREFIXES: &'static [&'static str] = &[
+        "--filter-",
+        "--lua-desync",
+        "--payload",
+        "--hostlist",
+        "--ipset",
+        "--in-range",
+        "--out-range",
+        "--name",
+        "--template",
+        "--import",
+        "--skip",
+        "--dpi-desync",
+    ];
+
+    /// The engine (nfqws2/winws2 nfqws.c) opens desync profile 1 before
+    /// the first argument: everything up to the first `--new` IS
+    /// profile 1, and `--new[=name]` starts profile 2. Profiles are
+    /// matched first-hit (desync.c dp_find), and a profile without any
+    /// filter matches every packet — the engine itself warns "Profile 1
+    /// has empty filter. Everything after this profile is unreachable".
+    ///
+    /// Builders that open every section with `--new=<slug>` (the
+    /// flagship, the imported collections, the Lua presets in Strict
+    /// mode) therefore produced an empty catch-all profile 1 that did
+    /// nothing, and no section after it was ever reached: the engine
+    /// ran, the bypass did not.
+    ///
+    /// Fix, applied to every launch: when the arguments before the first
+    /// `--new` carry no profile-scoped option at all, the first
+    /// `--new=<slug>` becomes `--name=<slug>` (a bare `--new` is
+    /// dropped), so the first real section is profile 1. Returns true
+    /// when it changed anything. Lists that already start with a real
+    /// section (Flowseal winws presets, Lua presets in Full mode) and
+    /// lists whose first profile carries its own options are untouched.
+    fn merge_leading_empty_profile(args: &mut Vec<String>) -> bool {
+        let Some(first_new) = args
+            .iter()
+            .position(|a| a == "--new" || a.starts_with("--new="))
+        else {
+            return false;
+        };
+        let leading_is_global = args[..first_new].iter().all(|a| {
+            !Self::PROFILE_SCOPED_PREFIXES
+                .iter()
+                .any(|p| a.starts_with(p))
+        });
+        if !leading_is_global {
+            return false;
+        }
+        match args[first_new].strip_prefix("--new=") {
+            Some(name) if !name.is_empty() => {
+                args[first_new] = format!("--name={}", name);
+            }
+            _ => {
+                args.remove(first_new);
+            }
+        }
+        true
     }
 
     /// Normalizes `--dpi-desync*` fake-blob file references in an engine
@@ -4813,6 +4900,112 @@ mod tests {
             "--filter-udp=443".to_string(),
             "--lua-desync=fake".to_string(),
         ]
+    }
+
+    /// Splits an engine argument list into desync profiles exactly as
+    /// nfqws.c does: profile 1 starts before the first argument, every
+    /// `--new[=name]` opens the next one.
+    fn engine_profiles(args: &[String]) -> Vec<Vec<String>> {
+        let mut profiles = vec![Vec::new()];
+        for a in args {
+            if a == "--new" || a.starts_with("--new=") {
+                profiles.push(Vec::new());
+            } else {
+                profiles.last_mut().unwrap().push(a.clone());
+            }
+        }
+        profiles
+    }
+
+    /// The engine's own check (nfqws.c, dp_empty_filter): every profile
+    /// but the last must carry a filter, or it swallows all traffic and
+    /// every profile after it is unreachable.
+    fn assert_no_unreachable_profiles(args: &[String], what: &str) {
+        let profiles = engine_profiles(args);
+        let last = profiles.len() - 1;
+        for (i, p) in profiles.iter().enumerate() {
+            if i == last {
+                continue;
+            }
+            assert!(
+                p.iter().any(|a| a.starts_with("--filter-")),
+                "{}: profile {} has no filter, everything after it is unreachable: {:?}",
+                what,
+                i + 1,
+                p
+            );
+        }
+    }
+
+    #[test]
+    fn test_builders_leave_no_empty_leading_profile_after_merge() {
+        use crate::platform::settings::SplitTunnelMode;
+        let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+        for strat in crate::engine::imported_strategies::all() {
+            cases.push((strat.id.to_string(), imported_test_args(strat.id, None)));
+            cases.push((
+                format!("{} +auto", strat.id),
+                imported_test_args(strat.id, Some("/tmp/lists/list-auto.txt")),
+            ));
+        }
+        let (bin_dir, lists_dir) = temp_stock_bin_dir("merge-check");
+        cases.push((
+            "zapret2-ru-ultimate".into(),
+            Supervisor::build_ultimate_args_with_auto(&bin_dir, &lists_dir, None),
+        ));
+        for mode in [SplitTunnelMode::Full, SplitTunnelMode::Strict, SplitTunnelMode::GameMode] {
+            cases.push((format!("lua {:?}", mode), lua_test_args(mode)));
+        }
+        let mut merged_any = false;
+        for (what, mut args) in cases {
+            merged_any |= Supervisor::merge_leading_empty_profile(&mut args);
+            assert_no_unreachable_profiles(&args, &what);
+            // Idempotent: a second pass finds nothing to fold.
+            assert!(
+                !Supervisor::merge_leading_empty_profile(&mut args),
+                "{}",
+                what
+            );
+        }
+        assert!(merged_any, "the --new=<slug> builders must have been folded");
+    }
+
+    #[test]
+    fn test_merge_leading_empty_profile_rules() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        // Named first section: becomes --name=, globals stay in front.
+        let mut a = v(&["--lua-init=@zapret-lib.lua", "--blob=x:@x.bin", "--new=first", "--filter-tcp=443", "--new=second", "--filter-udp=443"]);
+        assert!(Supervisor::merge_leading_empty_profile(&mut a));
+        assert_eq!(a, v(&["--lua-init=@zapret-lib.lua", "--blob=x:@x.bin", "--name=first", "--filter-tcp=443", "--new=second", "--filter-udp=443"]));
+        // Bare --new: dropped.
+        let mut b = v(&["--wf-tcp-out=443", "--new", "--filter-tcp=443"]);
+        assert!(Supervisor::merge_leading_empty_profile(&mut b));
+        assert_eq!(b, v(&["--wf-tcp-out=443", "--filter-tcp=443"]));
+        // A real first profile is never touched.
+        let mut c = v(&["--filter-udp=443", "--lua-desync=fake", "--new", "--filter-tcp=443"]);
+        assert!(!Supervisor::merge_leading_empty_profile(&mut c));
+        // Profile-scoped options without a filter (a deliberate
+        // catch-all) are left alone too.
+        let mut d = v(&["--payload=all", "--lua-desync=fake", "--new=x", "--filter-tcp=443"]);
+        assert!(!Supervisor::merge_leading_empty_profile(&mut d));
+        // No sections at all: nothing to do.
+        let mut e = v(&["--filter-tcp=443", "--lua-desync=fake"]);
+        assert!(!Supervisor::merge_leading_empty_profile(&mut e));
+    }
+
+    #[test]
+    fn test_quic_kill_switch_after_merge_keeps_section_name() {
+        let mut args = imported_test_args("flowseal2-general", None);
+        assert!(Supervisor::merge_leading_empty_profile(&mut args));
+        assert_eq!(
+            Supervisor::inject_quic_kill_switch(&mut args),
+            QuicKillSwitch::Injected
+        );
+        let profiles = engine_profiles(&args);
+        // Profile 1: globals + the drop; profile 2 is the named WS section.
+        assert!(profiles[0].iter().any(|a| a == "--lua-desync=drop"));
+        assert_eq!(profiles[1][0], "--name=googlevideows");
+        assert_no_unreachable_profiles(&args, "flowseal2-general + quic kill switch");
     }
 
     #[test]

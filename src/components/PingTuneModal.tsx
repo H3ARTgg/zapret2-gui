@@ -1,8 +1,8 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { Gauge, Zap, Loader2, X, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
+import { Gauge, Zap, Loader2, X, ChevronDown, ChevronUp, RotateCcw, Lightbulb } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { PingTuneDomains, StartStrategyOpts, StrategyPingResult } from "../types";
+import { LuaStrategy, PingTuneDomains, StartStrategyOpts, StrategyPingResult } from "../types";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
 import { AUTO_TUNE_CANDIDATES } from "./AutoTuneModal";
 import { NavTab } from "./Sidebar";
@@ -18,6 +18,14 @@ import {
   readProbeStartState,
   restoreAfterProbeCycle,
 } from "../utils/probeCycle";
+import {
+  createRng,
+  GenCore,
+  GeneratedStrategy,
+  generateUnique,
+  loadSeenSignatures,
+  saveSeenSignatures,
+} from "../utils/strategyGenerator";
 
 /**
  * Ping tune: start the engine on each candidate strategy and time the
@@ -47,6 +55,23 @@ const MAX_DOMAINS = 40; // mirrors PING_TUNE_MAX_DOMAINS in probes.rs
 const CONCURRENCY = 6; // mirrors PING_TUNE_CONCURRENCY in probes.rs
 
 type Scope = "main" | "flowseal2" | "all";
+type Mode = "check" | "generate";
+/** Generation count: a number, or Infinity for «until I stop». */
+type GenCount = number;
+
+/** Carrier preset a generated (custom-args) probe runs under — mirrors
+ *  probe_carrier_for_engine in commands.rs; the restore step compares
+ *  against it. */
+const CARRIER_BY_ENGINE: Record<GeneratedStrategy["engine"], string> = {
+  winws: "flowseal-alt",
+  winws2: "zapret2-ru-ultimate",
+};
+/** Results rendered at once (an «until I stop» run can produce hundreds). */
+const MAX_RENDERED_RESULTS = 50;
+const MAX_CUSTOM_COUNT = 1000;
+
+/** App listens for this to refresh its strategy list after a save. */
+export const STRATEGIES_UPDATED_EVENT = "zapret2:strategies-updated";
 
 function isViable(r: StrategyPingResult): boolean {
   return r.engine_running && r.error == null && r.reachable > 0;
@@ -112,11 +137,23 @@ export function usePingTune({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [samples, setSamples] = useState(3);
   const [scope, setScope] = useState<Scope>("main");
+  const [mode, setMode] = useState<Mode>("check");
+  const [genCore, setGenCore] = useState<GenCore>("zapret2");
+  const [genCount, setGenCount] = useState<GenCount>(10);
+  const [genCustomCount, setGenCustomCount] = useState("50");
+  // Generated strategies of this run, by id: needed to save the one the
+  // user enables (its arguments live only here until then).
+  const generatedRef = useRef<Map<string, { strategy: GeneratedStrategy; args: string[] }>>(
+    new Map()
+  );
 
   // Run
-  const [progress, setProgress] = useState<{ index: number; total: number; id: string } | null>(
-    null
-  );
+  const [progress, setProgress] = useState<{
+    index: number;
+    total: number;
+    id: string;
+    generating: boolean;
+  } | null>(null);
   const [results, setResults] = useState<StrategyPingResult[] | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const runningRef = useRef(false);
@@ -157,6 +194,10 @@ export function usePingTune({
     void loadDomains();
   }, [loadDomains]);
 
+  const effectiveGenCount: number =
+    genCount === -1
+      ? Math.max(1, Math.min(MAX_CUSTOM_COUNT, Math.floor(Number(genCustomCount) || 0)))
+      : genCount;
   const candidates =
     scope === "all"
       ? AUTO_TUNE_CANDIDATES
@@ -230,25 +271,56 @@ export function usePingTune({
     }
 
     const domains = [...chosenDomains];
-    const list = [...candidates];
+    const generating = mode === "generate";
+    const list = generating ? [] : [...candidates];
+    const total = generating ? effectiveGenCount : list.length;
+    const rng = createRng((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+    const seen = generating ? loadSeenSignatures() : new Set<string>();
     const collected: StrategyPingResult[] = [];
     let lastStartedId: string | null = null;
+    generatedRef.current = new Map();
     setIsRunning(true);
     setResults([]);
     setExpanded(new Set());
 
     try {
-      for (let i = 0; i < list.length; i++) {
+      for (let i = 0; i < total; i++) {
         if (cancelRef.current) break;
-        const id = list[i];
-        setProgress({ index: i + 1, total: list.length, id });
-        lastStartedId = id;
-        try {
-          const res = await invoke<StrategyPingResult>("probe_strategy_ping", {
-            strategyId: id,
+        // Check mode probes a preset by id; generate mode invents the
+        // next unique strategy, expands its %LISTS% paths the same way
+        // a pasted custom profile is expanded, and probes the arguments.
+        let id: string;
+        let probeArgs: Record<string, unknown>;
+        if (generating) {
+          const gen = generateUnique(genCore, rng, seen);
+          if (!gen) break;
+          saveSeenSignatures(seen);
+          let args: string[];
+          try {
+            args = await invoke<string[]>("parse_args_string", { raw: gen.commandLine });
+          } catch (err) {
+            console.error("Generated strategy parse error:", err);
+            continue;
+          }
+          generatedRef.current.set(gen.id, { strategy: gen, args });
+          id = gen.id;
+          probeArgs = {
+            strategyId: gen.id,
             domains,
             samples,
-          });
+            customArgs: args,
+            engine: gen.engine,
+            displayName: gen.name,
+          };
+          lastStartedId = CARRIER_BY_ENGINE[gen.engine];
+        } else {
+          id = list[i];
+          probeArgs = { strategyId: id, domains, samples };
+          lastStartedId = id;
+        }
+        setProgress({ index: i + 1, total, id, generating });
+        try {
+          const res = await invoke<StrategyPingResult>("probe_strategy_ping", probeArgs);
           if (res == null || typeof res !== "object") {
             throw new Error("Проверка не вернула результат");
           }
@@ -294,7 +366,18 @@ export function usePingTune({
       runningRef.current = false;
       setProbeCycleRunning(false);
     }
-  }, [chosenDomains, candidates, samples, onSelectAndStartStrategy, onError, t, tp]);
+  }, [
+    chosenDomains,
+    candidates,
+    samples,
+    mode,
+    genCore,
+    effectiveGenCount,
+    onSelectAndStartStrategy,
+    onError,
+    t,
+    tp,
+  ]);
 
   const handleCancel = useCallback(() => {
     cancelRef.current = true;
@@ -316,8 +399,38 @@ export function usePingTune({
   const winner = sorted.length > 0 && isViable(sorted[0]) ? sorted[0] : null;
 
   const applyStrategy = useCallback(
-    (id: string) => {
+    async (id: string) => {
       const res = (results ?? []).find((r) => r.strategy_id === id);
+      // A generated strategy exists only in this run: save it as a
+      // custom profile («Свои конфиги») first, then enable it by id
+      // like any other strategy.
+      const generated = generatedRef.current.get(id);
+      if (generated) {
+        const { strategy: gen, args } = generated;
+        const measured =
+          res && res.median_ms !== null
+            ? ` Замер при подборе: ${res.median_ms} мс, ${res.reachable}/${res.total} доменов.`
+            : "";
+        const profile: LuaStrategy = {
+          id: gen.id,
+          name: gen.name,
+          filename: "",
+          path: "",
+          size_bytes: gen.commandLine.length,
+          description: `Придумана подбором по пингу (${gen.core}). ${gen.summary}.${measured}`,
+          engine: gen.engine,
+          category: "custom",
+          custom_args: args,
+        };
+        try {
+          const updated = await invoke<LuaStrategy[]>("save_custom_profile", { strategy: profile });
+          window.dispatchEvent(new CustomEvent(STRATEGIES_UPDATED_EVENT, { detail: updated }));
+        } catch (err) {
+          console.error("Generated strategy save error:", err);
+          setModalError(`${tp.saveError}: ${formatErrorMessage(err)}`);
+          return;
+        }
+      }
       onSelectAndStartStrategy?.(id, {
         source: "ping_tune",
         pingMs: res?.median_ms ?? null,
@@ -326,7 +439,7 @@ export function usePingTune({
       });
       setIsOpen(false);
     },
-    [onSelectAndStartStrategy, results]
+    [onSelectAndStartStrategy, results, tp.saveError]
   );
 
   const toggleExpanded = useCallback((id: string) => {
@@ -338,7 +451,13 @@ export function usePingTune({
     });
   }, []);
 
-  const [etaMin, etaMax] = estimateMinutes(candidates.length, chosenDomains.length, samples);
+  const etaStrategies = mode === "generate" ? effectiveGenCount : candidates.length;
+  const [etaMin, etaMax] = estimateMinutes(
+    Number.isFinite(etaStrategies) ? etaStrategies : 1,
+    chosenDomains.length,
+    samples
+  );
+  const showEta = chosenDomains.length > 0 && Number.isFinite(etaStrategies);
   const showSetup = !isRunning && results === null;
 
   const renderDomainGroup = (title: string, group: string[]) => {
@@ -401,6 +520,11 @@ export function usePingTune({
         <div className="flex items-center justify-between gap-2">
           <span className="font-semibold text-ink truncate">
             {res.strategy_name}
+            {generatedRef.current.has(res.strategy_id) && (
+              <span className="ml-2 rounded-full bg-sky-500/15 border border-sky-500/40 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                {tp.generatedBadge}
+              </span>
+            )}
             {isWinner && (
               <span className="ml-2 rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                 {tp.winner}
@@ -441,7 +565,7 @@ export function usePingTune({
           {viable && onSelectAndStartStrategy && !isRunning && (
             <button
               type="button"
-              onClick={() => applyStrategy(res.strategy_id)}
+              onClick={() => void applyStrategy(res.strategy_id)}
               className="flex items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors"
             >
               <Zap className="h-3 w-3" />
@@ -507,7 +631,22 @@ export function usePingTune({
 
           {showSetup && (
             <div className="mt-3 space-y-3">
-              <p className="text-xs text-ink3">{tp.desc}</p>
+              <div className="grid grid-cols-2 gap-1 rounded-control border border-line bg-cardin/60 p-1">
+                {(["check", "generate"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMode(m)}
+                    className={`flex items-center justify-center gap-1.5 rounded-control px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      mode === m ? "bg-accent text-white" : "text-ink3 hover:text-ink hover:bg-hovert"
+                    }`}
+                  >
+                    {m === "check" ? <Gauge className="h-3.5 w-3.5" /> : <Lightbulb className="h-3.5 w-3.5" />}
+                    <span>{m === "check" ? tp.modeCheck : tp.modeGenerate}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-ink3">{mode === "check" ? tp.desc : tp.generateDesc}</p>
 
               {domainSets === null ? (
                 <div className="flex items-center gap-2 text-xs text-ink4">
@@ -552,7 +691,8 @@ export function usePingTune({
                     ))}
                   </select>
                 </label>
-                <label className="block">
+{mode === "check" ? (
+                                <label className="block">
                   <span className="text-[11px] text-ink4">{tp.scopeLabel}</span>
                   <select
                     value={scope}
@@ -568,11 +708,56 @@ export function usePingTune({
                     <option value="all">{fill(tp.scopeAll, { n: AUTO_TUNE_CANDIDATES.length })}</option>
                   </select>
                 </label>
+                ) : (
+                <label className="block">
+                  <span className="text-[11px] text-ink4">{tp.coreLabel}</span>
+                  <select
+                    value={genCore}
+                    onChange={(e) => setGenCore(e.target.value as GenCore)}
+                    className="mt-1 w-full rounded-control border border-line bg-cardin px-2 py-1 text-xs text-ink cursor-pointer"
+                  >
+                    <option value="zapret2">{tp.coreZapret2}</option>
+                    <option value="zapret1">{tp.coreZapret1}</option>
+                  </select>
+                </label>
+                )}
               </div>
+
+              {mode === "generate" && (
+                <div>
+                  <span className="text-[11px] text-ink4">{tp.countLabel}</span>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {([10, 20, -1, Infinity] as const).map((n) => (
+                      <button
+                        key={String(n)}
+                        type="button"
+                        onClick={() => setGenCount(n)}
+                        className={`rounded-chip border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          genCount === n
+                            ? "border-accent-line bg-accent-wash text-accent-soft"
+                            : "border-line text-ink4 hover:text-ink2"
+                        }`}
+                      >
+                        {n === Infinity ? tp.countInfinite : n === -1 ? tp.countCustom : n}
+                      </button>
+                    ))}
+                    {genCount === -1 && (
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_CUSTOM_COUNT}
+                        value={genCustomCount}
+                        onChange={(e) => setGenCustomCount(e.target.value)}
+                        className="w-20 rounded-control border border-line bg-cardin px-2 py-1 text-xs text-ink"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[11px] text-ink4">
-                  {chosenDomains.length > 0 && fill(tp.etaHint, { min: etaMin, max: etaMax })}
+                  {showEta && fill(tp.etaHint, { min: etaMin, max: etaMax })}
                 </span>
                 <button
                   type="button"
@@ -580,8 +765,8 @@ export function usePingTune({
                   disabled={domainSets === null || chosenDomains.length === 0}
                   className="flex items-center gap-1.5 rounded-control bg-accent px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 cursor-pointer transition-opacity disabled:opacity-50"
                 >
-                  <Gauge className="h-3.5 w-3.5" />
-                  <span>{tp.start}</span>
+                  {mode === "generate" ? <Lightbulb className="h-3.5 w-3.5" /> : <Gauge className="h-3.5 w-3.5" />}
+                  <span>{mode === "generate" ? tp.startGenerate : tp.start}</span>
                 </button>
               </div>
             </div>
@@ -592,13 +777,23 @@ export function usePingTune({
               <div className="flex items-center gap-2 text-xs text-ink2">
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
                 <span className="truncate">
-                  {fill(tp.progress, { i: progress.index, n: progress.total, name: progress.id })}
+                  {progress.generating
+                    ? fill(tp.progressGenerate, {
+                        i: progress.index,
+                        of: Number.isFinite(progress.total) ? `/${progress.total}` : "",
+                        name: generatedRef.current.get(progress.id)?.strategy.name ?? progress.id,
+                      })
+                    : fill(tp.progress, { i: progress.index, n: progress.total, name: progress.id })}
                 </span>
               </div>
               <div className="h-1 w-full overflow-hidden rounded-full bg-raise">
                 <div
                   className="h-full bg-accent transition-all"
-                  style={{ width: `${(100 * (progress.index - 1)) / progress.total}%` }}
+                  style={{
+                    width: Number.isFinite(progress.total)
+                      ? `${(100 * (progress.index - 1)) / progress.total}%`
+                      : "100%",
+                  }}
                 />
               </div>
               <button
@@ -616,7 +811,7 @@ export function usePingTune({
               {!isRunning && winner && onSelectAndStartStrategy && (
                 <button
                   type="button"
-                  onClick={() => applyStrategy(winner.strategy_id)}
+                  onClick={() => void applyStrategy(winner.strategy_id)}
                   className="mt-3 flex items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors"
                 >
                   <Zap className="h-3 w-3" />
@@ -631,7 +826,12 @@ export function usePingTune({
                 {!isRunning && sorted.length > 0 && !winner && (
                   <p className="text-xs text-ink4">{tp.noWinner}</p>
                 )}
-                {sorted.map(renderResult)}
+                {sorted.slice(0, MAX_RENDERED_RESULTS).map(renderResult)}
+                {sorted.length > MAX_RENDERED_RESULTS && (
+                  <p className="text-[11px] text-ink4">
+                    {fill(tp.shownTop, { n: MAX_RENDERED_RESULTS, total: sorted.length })}
+                  </p>
+                )}
               </div>
 
               {!isRunning && (

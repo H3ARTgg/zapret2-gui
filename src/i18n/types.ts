@@ -71,6 +71,7 @@ export interface Translations {
     familyFlowseal: string;
     familyZapret2: string;
     familyKinlay0: string;
+    familyFlowseal2: string;
     listsTitle: string;
     listsGeneral: string;
     listsAuto: string;
@@ -142,6 +143,7 @@ export interface Translations {
     friendlyCustom: string;
     engineFlowseal: string;
     engineZapret2: string;
+    engineFlowseal2: string;
     badgeRecommended: string;
     badge4k: string;
     flagshipBadge: string;
@@ -153,6 +155,7 @@ export interface Translations {
     tabAll: string;
     tabFlowseal: string;
     tabZapret2: string;
+    tabFlowseal2: string;
     tabCustom: string;
     addCustomBtn: string;
     configGuideBtn: string;
@@ -320,6 +323,20 @@ export interface Translations {
     scopeLabel: string;
     scopeMain: string;
     scopeFlowseal2: string;
+    modeCheck: string;
+    modeGenerate: string;
+    generateDesc: string;
+    coreLabel: string;
+    coreZapret1: string;
+    coreZapret2: string;
+    countLabel: string;
+    countInfinite: string;
+    countCustom: string;
+    startGenerate: string;
+    progressGenerate: string;
+    generatedBadge: string;
+    saveError: string;
+    shownTop: string;
     scopeAll: string;
     etaHint: string;
     start: string;

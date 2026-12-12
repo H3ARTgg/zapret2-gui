@@ -23,6 +23,7 @@ import { Sidebar, NavTab } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { useAutoTune } from "./components/AutoTuneModal";
+import { STRATEGIES_UPDATED_EVENT } from "./components/PingTuneModal";
 import { ConflictBanner } from "./components/ConflictBanner";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog, UpdatePhase } from "./components/UpdateDialog";
@@ -796,6 +797,18 @@ setEngineDebug(cfg.engine_debug ?? false);
       engineTransitionRef.current = false;
     }
   }, [selectedStrategyId, handleRefreshProbes, strategies, t]);
+
+  // The ping tune saves an invented strategy as a custom profile on its
+  // own (save_custom_profile returns the full list): adopt that list so
+  // the new profile shows up under «Свои конфиги» right away.
+  useEffect(() => {
+    const onUpdated = (e: Event) => {
+      const list = (e as CustomEvent<LuaStrategy[]>).detail;
+      if (Array.isArray(list)) setStrategies(list);
+    };
+    window.addEventListener(STRATEGIES_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(STRATEGIES_UPDATED_EVENT, onUpdated);
+  }, []);
 
   const handleStartStrategy = useCallback(async (strategyId: string, opts?: StartStrategyOpts) => {
     if (engineTransitionRef.current) return;

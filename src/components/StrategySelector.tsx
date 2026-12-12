@@ -51,7 +51,10 @@ interface StrategySelectorProps {
   variant?: "full" | "simple";
 }
 
-type TabType = "all" | "flowseal" | "zapret2" | "custom";
+type TabType = "all" | "flowseal" | "flowseal2" | "zapret2" | "custom";
+
+/** Official Flowseal 2.0 strategies (imported collection, winws2). */
+const isFlowseal2Id = (id: string) => id.startsWith("flowseal2-");
 
 export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
   ({
@@ -91,7 +94,9 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     const filteredStrategies = strategies.filter((strat) => {
       if (activeTab === "all") return true;
       if (activeTab === "flowseal") return strat.category === "flowseal" || strat.engine === "winws";
-      if (activeTab === "zapret2") return strat.category === "zapret2" && strat.engine === "winws2";
+      if (activeTab === "flowseal2") return isFlowseal2Id(strat.id);
+      if (activeTab === "zapret2")
+        return strat.category === "zapret2" && strat.engine === "winws2" && !isFlowseal2Id(strat.id);
       if (activeTab === "custom") return strat.category === "custom";
       return true;
     });
@@ -131,9 +136,16 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
         items: strategies.filter((s) => s.category === "flowseal"),
       },
       {
+        label: t.presetsTab.familyFlowseal2,
+        items: strategies.filter((s) => isFlowseal2Id(s.id)),
+      },
+      {
         label: t.presetsTab.familyZapret2,
         items: strategies.filter(
-          (s) => s.category === "zapret2" && !s.id.startsWith("kinlay0-")
+          (s) =>
+            s.category === "zapret2" &&
+            !s.id.startsWith("kinlay0-") &&
+            !isFlowseal2Id(s.id)
         ),
       },
       {
@@ -401,6 +413,18 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("flowseal2")}
+            className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium transition-all cursor-pointer shrink-0 ${
+              activeTab === "flowseal2"
+                ? "bg-hovert text-ink border border-linestrong shadow-sm"
+                : "text-ink4 hover:text-ink2 hover:bg-raise"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+            <span>{t.strategies.tabFlowseal2}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("zapret2")}
             className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium transition-all cursor-pointer shrink-0 ${
               activeTab === "zapret2"
@@ -456,6 +480,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
               const isUltimate = strat.id === "zapret2-ru-ultimate";
               const is4k = strat.id === "flowseal-alt11";
               const isFlowseal = strat.engine === "winws";
+              const isFlowseal2 = isFlowseal2Id(strat.id);
               const isCustom = strat.category === "custom";
 
               let cardStyle = "border-line bg-card text-ink3 hover:border-linestrong hover:bg-hovert";
@@ -530,10 +555,16 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                               className={`rounded-chip px-1.5 py-0.5 text-[9px] font-mono font-medium shrink-0 ${
                                 isFlowseal
                                   ? "bg-indigo-500/15 border border-indigo-500/30 text-indigo-300"
-                                  : "bg-fuchsia-500/15 border border-fuchsia-500/30 text-fuchsia-300"
+                                  : isFlowseal2
+                                    ? "bg-sky-500/15 border border-sky-500/30 text-sky-300"
+                                    : "bg-fuchsia-500/15 border border-fuchsia-500/30 text-fuchsia-300"
                               }`}
                             >
-                              {isFlowseal ? t.strategies.engineFlowseal : t.strategies.engineZapret2}
+                              {isFlowseal
+                                ? t.strategies.engineFlowseal
+                                : isFlowseal2
+                                  ? t.strategies.engineFlowseal2
+                                  : t.strategies.engineZapret2}
                             </span>
                           </div>
                           <div className="text-[11px] text-ink4 mt-1 line-clamp-2 leading-relaxed min-h-[32px]">

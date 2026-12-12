@@ -53,8 +53,16 @@ export async function restoreAfterProbeCycle(
     const current = await invoke<SupervisorStatusResponse>("get_supervisor_status");
     const curState = current.supervisor.state;
     const curStrategy = current.supervisor.active_strategy ?? null;
+    // A generated strategy runs as custom args under a carrier preset
+    // id, which can equal the original id: the custom flag, not the id,
+    // then says the engine is still on the probe.
+    const onProbeArgs = current.supervisor.active_custom_args === true;
     if (wasRunning && originalId) {
-      if (curState === "running" && curStrategy === lastStartedId && lastStartedId !== originalId) {
+      if (
+        curState === "running" &&
+        curStrategy === lastStartedId &&
+        (lastStartedId !== originalId || onProbeArgs)
+      ) {
         onSelectAndStartStrategy?.(originalId, { source: "restore" });
       }
       // Already on the original, or the user stopped/switched: leave it.

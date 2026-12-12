@@ -724,6 +724,9 @@ pub async fn probe_strategy_ping(
     strategy_id: String,
     domains: Vec<String>,
     samples: Option<u32>,
+    custom_args: Option<Vec<String>>,
+    engine: Option<String>,
+    display_name: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<crate::engine::probes::StrategyPingResult, String> {
     use crate::engine::probes::{
@@ -731,15 +734,40 @@ pub async fn probe_strategy_ping(
         PING_TUNE_MAX_DOMAINS,
     };
 
-    let strategy_name = match resolve_strategy_name(&strategy_id) {
-        Some(name) => name,
-        None => {
-            return Ok(StrategyPingResult::failed(
-                &strategy_id,
-                &strategy_id,
-                &format!("Стратегия {} не найдена", strategy_id),
-            ));
+    // Generated strategies (the ping tune's «Придумать» mode) are probed
+    // as one-off custom-args launches under a carrier preset of the
+    // requested engine, exactly like a custom-args start from the UI:
+    // the carrier only picks the engine binary (winws vs winws2).
+    let launch = match custom_args {
+        Some(args) => {
+            let carrier = match probe_carrier_for_engine(engine.as_deref()) {
+                Ok(c) => c,
+                Err(e) => return Ok(StrategyPingResult::failed(&strategy_id, &strategy_id, &e)),
+            };
+            if args.is_empty() || args.len() > PROBE_CUSTOM_ARGS_MAX {
+                return Ok(StrategyPingResult::failed(
+                    &strategy_id,
+                    &strategy_id,
+                    "Некорректный набор аргументов стратегии",
+                ));
+            }
+            Some((carrier, args))
         }
+        None => None,
+    };
+    let strategy_name: String = match (&launch, display_name) {
+        (Some(_), Some(name)) if !name.trim().is_empty() => name.trim().chars().take(120).collect(),
+        (Some(_), _) => strategy_id.clone(),
+        (None, _) => match resolve_strategy_name(&strategy_id) {
+            Some(name) => name,
+            None => {
+                return Ok(StrategyPingResult::failed(
+                    &strategy_id,
+                    &strategy_id,
+                    &format!("Стратегия {} не найдена", strategy_id),
+                ));
+            }
+        },
     };
 
     let domains = normalize_ping_domains(domains.iter().map(String::as_str), PING_TUNE_MAX_DOMAINS);
@@ -752,7 +780,13 @@ pub async fn probe_strategy_ping(
     }
 
     let backend = state.backend.read().clone();
-    let running = match start_engine_for_probe(&backend, &strategy_id).await {
+    let started = match &launch {
+        Some((carrier, args)) => {
+            start_engine_for_probe_with(&backend, carrier, Some(args.clone())).await
+        }
+        None => start_engine_for_probe(&backend, &strategy_id).await,
+    };
+    let running = match started {
         Ok(running) => running,
         Err(e) => return Ok(StrategyPingResult::failed(&strategy_id, &strategy_name, &e)),
     };
@@ -794,7 +828,31 @@ async fn start_engine_for_probe(
     backend: &crate::svc_client::SupervisorBackend,
     strategy_id: &str,
 ) -> Result<bool, String> {
-    backend.start(Some(strategy_id.to_string()), None).await?;
+    start_engine_for_probe_with(backend, strategy_id, None).await
+}
+
+/// Upper bound on a generated strategy's argument count (a real one is
+/// ~40-80): rejects garbage before it reaches the engine.
+const PROBE_CUSTOM_ARGS_MAX: usize = 400;
+
+/// Carrier preset for a custom-args probe: it only decides which engine
+/// binary runs (the supervisor picks winws.exe for winws presets).
+fn probe_carrier_for_engine(engine: Option<&str>) -> Result<String, String> {
+    match engine.unwrap_or("winws2") {
+        "winws" => Ok("flowseal-alt".to_string()),
+        "winws2" => Ok("zapret2-ru-ultimate".to_string()),
+        other => Err(format!("Неизвестное ядро: {}", other)),
+    }
+}
+
+async fn start_engine_for_probe_with(
+    backend: &crate::svc_client::SupervisorBackend,
+    strategy_id: &str,
+    custom_args: Option<Vec<String>>,
+) -> Result<bool, String> {
+    backend
+        .start(Some(strategy_id.to_string()), custom_args)
+        .await?;
     let mut running = false;
     for _ in 0..12 {
         let status = backend.get_status().await;
