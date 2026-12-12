@@ -425,6 +425,12 @@ pub fn update_settings<R>(f: impl FnOnce(&mut AppSettings) -> R) -> Result<R, St
     Ok(result)
 }
 
+/// `strategy_history.json`, next to `app_settings.json` (same portable /
+/// per-user resolution).
+pub(crate) fn strategy_history_path() -> PathBuf {
+    get_settings_file_path().with_file_name("strategy_history.json")
+}
+
 fn get_settings_file_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {

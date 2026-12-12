@@ -2,7 +2,7 @@ import React, { useState, useCallback, useRef, useEffect, useMemo } from "react"
 import { createPortal } from "react-dom";
 import { Gauge, Zap, Loader2, X, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { PingTuneDomains, StrategyPingResult } from "../types";
+import { PingTuneDomains, StartStrategyOpts, StrategyPingResult } from "../types";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
 import { AUTO_TUNE_CANDIDATES } from "./AutoTuneModal";
 import { NavTab } from "./Sidebar";
@@ -78,7 +78,7 @@ function fill(template: string, vars: Record<string, string | number>): string {
 }
 
 export interface UsePingTuneOptions {
-  onSelectAndStartStrategy?: (strategyId: string) => void;
+  onSelectAndStartStrategy?: (strategyId: string, opts?: StartStrategyOpts) => void;
   onNavigateTab?: (tab: NavTab) => void;
   /** Sink for errors that belong next to the launch button. */
   onError?: (message: string | null) => void;
@@ -307,10 +307,16 @@ export function usePingTune({
 
   const applyStrategy = useCallback(
     (id: string) => {
-      onSelectAndStartStrategy?.(id);
+      const res = (results ?? []).find((r) => r.strategy_id === id);
+      onSelectAndStartStrategy?.(id, {
+        source: "ping_tune",
+        pingMs: res?.median_ms ?? null,
+        ok: res?.reachable,
+        total: res?.total,
+      });
       setIsOpen(false);
     },
-    [onSelectAndStartStrategy]
+    [onSelectAndStartStrategy, results]
   );
 
   const toggleExpanded = useCallback((id: string) => {

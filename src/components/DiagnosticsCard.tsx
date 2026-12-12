@@ -17,7 +17,7 @@ import {
   Gauge,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { DiagnosticsReport, ProbeMetric } from "../types";
+import { DiagnosticsReport, ProbeMetric, StartStrategyOpts } from "../types";
 import { NavTab } from "./Sidebar";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
@@ -33,7 +33,7 @@ interface DiagnosticsCardProps {
   report: DiagnosticsReport;
   onRefresh?: () => void;
   isRefreshing?: boolean;
-  onSelectAndStartStrategy?: (strategyId: string) => void;
+  onSelectAndStartStrategy?: (strategyId: string, opts?: StartStrategyOpts) => void;
   onNavigateTab?: (tab: NavTab) => void;
   /** Redesign stage 5: "simple" renders four compact service cards
    * (YouTube / Discord / Voice / Telegram) instead of the six

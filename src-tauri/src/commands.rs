@@ -169,6 +169,7 @@ pub async fn get_supervisor_status(state: State<'_, AppState>) -> Result<Supervi
 pub async fn start_supervisor(
     strategy_id: Option<String>,
     custom_args: Option<Vec<String>>,
+    history: Option<crate::engine::history::HistoryMeta>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -210,7 +211,61 @@ pub async fn start_supervisor(
         }
     }
     let backend = state.backend.read().clone();
-    backend.start(strategy_id, custom_args).await
+    // Custom-args starts carry a placeholder id: nothing to remember.
+    let history_id = if custom_args.is_none() {
+        strategy_id.clone()
+    } else {
+        None
+    };
+    backend.start(strategy_id, custom_args).await?;
+    if let Some(id) = history_id {
+        record_strategy_switch(&id, &history.unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// Appends a deliberate switch to the strategy history. Best effort: the
+/// engine is already running, so a history failure is only logged.
+fn record_strategy_switch(strategy_id: &str, meta: &crate::engine::history::HistoryMeta) {
+    use crate::engine::history::{HistoryEntry, HistorySource};
+    if !HistorySource::parse(meta.source.as_deref()).is_recorded() {
+        return;
+    }
+    let name = resolve_strategy_name(strategy_id).unwrap_or_else(|| strategy_id.to_string());
+    if let Err(e) = crate::engine::history::record(HistoryEntry::new(strategy_id, &name, meta)) {
+        eprintln!("[history] {e}");
+    }
+}
+
+/// One history entry plus whether its strategy is still installed (the
+/// UI disables «Включить» for removed ones).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StrategyHistoryItem {
+    #[serde(flatten)]
+    pub entry: crate::engine::history::HistoryEntry,
+    pub available: bool,
+}
+
+/// Strategy history, newest first.
+#[tauri::command]
+pub async fn get_strategy_history() -> Result<Vec<StrategyHistoryItem>, String> {
+    let installed: Vec<String> = discover_strategies()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    Ok(crate::engine::history::load()
+        .into_iter()
+        .map(|entry| {
+            let available = installed.contains(&entry.strategy_id);
+            StrategyHistoryItem { entry, available }
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn clear_strategy_history() -> Result<(), String> {
+    crate::engine::history::clear()
 }
 
 /// Stops the active `winws2.exe` instance and releases WinDivert.

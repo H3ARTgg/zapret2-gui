@@ -12,7 +12,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import type { SupervisorStatusResponse } from "../types";
+import type { StartStrategyOpts, SupervisorStatusResponse } from "../types";
 import { formatErrorMessage } from "./error";
 
 export interface ProbeStartState {
@@ -46,7 +46,7 @@ export async function readProbeStartState(): Promise<ProbeStartState | "busy"> {
 export async function restoreAfterProbeCycle(
   start: ProbeStartState,
   lastStartedId: string | null,
-  onSelectAndStartStrategy?: (strategyId: string) => void
+  onSelectAndStartStrategy?: (strategyId: string, opts?: StartStrategyOpts) => void
 ): Promise<string | null> {
   const { wasRunning, originalId } = start;
   try {
@@ -55,7 +55,7 @@ export async function restoreAfterProbeCycle(
     const curStrategy = current.supervisor.active_strategy ?? null;
     if (wasRunning && originalId) {
       if (curState === "running" && curStrategy === lastStartedId && lastStartedId !== originalId) {
-        onSelectAndStartStrategy?.(originalId);
+        onSelectAndStartStrategy?.(originalId, { source: "restore" });
       }
       // Already on the original, or the user stopped/switched: leave it.
     } else if (!wasRunning) {

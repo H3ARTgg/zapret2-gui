@@ -7,6 +7,7 @@ import {
   StrategyProbeResult,
   StrategyScreenResult,
   SupervisorStatusResponse,
+  StartStrategyOpts,
 } from "../types";
 import { ClassifierModal, ClassifierTargetRequest } from "./ClassifierModal";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
@@ -119,13 +120,19 @@ function selectFinalists(
   return [...screened].filter(isViableScreen).sort(compareScreenResults).slice(0, limit);
 }
 
+/** History tag for a strategy applied from the auto-tune results:
+ *  average ping and the 0-6 score. */
+function autoTuneHistory(res: StrategyProbeResult): StartStrategyOpts {
+  return { source: "auto_tune", pingMs: res.average_ping_ms, ok: res.score, total: 6 };
+}
+
 /** A perfect full score: all three probes Operational (2 points each). */
 function isPerfectProbeResult(res: StrategyProbeResult): boolean {
   return res.score === 6 && res.engine_running;
 }
 
 export interface UseAutoTuneOptions {
-  onSelectAndStartStrategy?: (strategyId: string) => void;
+  onSelectAndStartStrategy?: (strategyId: string, opts?: StartStrategyOpts) => void;
   onNavigateTab?: (tab: NavTab) => void;
   /** Sink for user-initiated action errors (auto-tune pre-check failures). */
   onError?: (message: string | null) => void;
@@ -392,7 +399,7 @@ export function useAutoTune({
               curStrategy === lastStartedId &&
               lastStartedId !== originalId
             ) {
-              onSelectAndStartStrategy?.(originalId);
+              onSelectAndStartStrategy?.(originalId, { source: "restore" });
             }
             // Already on the original, or the user stopped/switched: leave it.
           } else if (!wasRunning) {
@@ -522,7 +529,7 @@ export function useAutoTune({
                   <button
                     type="button"
                     onClick={() => {
-                      onSelectAndStartStrategy(autoTuneWinner.strategy_id);
+                      onSelectAndStartStrategy(autoTuneWinner.strategy_id, autoTuneHistory(autoTuneWinner));
                       setIsAutoTuneModalOpen(false);
                     }}
                     className="mt-3 flex items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors"
@@ -616,7 +623,7 @@ export function useAutoTune({
                           <button
                             type="button"
                             onClick={() => {
-                              onSelectAndStartStrategy(res.strategy_id);
+                              onSelectAndStartStrategy(res.strategy_id, autoTuneHistory(res));
                               setIsAutoTuneModalOpen(false);
                             }}
                             className="mt-2.5 flex items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors"

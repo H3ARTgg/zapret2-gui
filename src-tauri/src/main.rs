@@ -491,6 +491,8 @@ async fn main() {
             commands::probe_strategy_screen,
             commands::get_ping_tune_domains,
             commands::probe_strategy_ping,
+            commands::get_strategy_history,
+            commands::clear_strategy_history,
             commands::classify_target,
             commands::cancel_classify_target,
             commands::take_classifier_restored,

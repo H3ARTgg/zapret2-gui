@@ -56,7 +56,7 @@ export interface UseWatchdogOptions {
   strategies: LuaStrategy[];
   onApplyStrategy: (
     id: string,
-    opts?: { silent?: boolean }
+    opts?: { silent?: boolean; source?: "watchdog" | "probe" }
   ) => Promise<void>;
 }
 
@@ -170,8 +170,10 @@ export function useWatchdog(options: UseWatchdogOptions): void {
         candidates: AUTO_TUNE_CANDIDATES,
         getStatus: () =>
           invoke<SupervisorStatusResponse>("get_supervisor_status"),
+        // Probe starts and the final restore of the cycle are not
+        // switches: tagged "probe", they never reach the history.
         startStrategy: (id) =>
-          optsRef.current.onApplyStrategy(id, { silent: true }),
+          optsRef.current.onApplyStrategy(id, { silent: true, source: "probe" }),
         stopEngine: () => invoke("stop_supervisor"),
         setLastStrategy: (id) =>
           invoke("set_last_strategy", { strategyId: id }),
@@ -235,7 +237,7 @@ export function useWatchdog(options: UseWatchdogOptions): void {
       }
       const fromName =
         o3.strategies.find((s) => s.id === currentId)?.name ?? currentId;
-      await o3.onApplyStrategy(winner.strategy_id, { silent: true });
+      await o3.onApplyStrategy(winner.strategy_id, { silent: true, source: "watchdog" });
       // handleStartStrategy can silently no-op (engine transition guard),
       // so toast only after verifying the engine actually moved.
       const st = await invoke<SupervisorStatusResponse>(

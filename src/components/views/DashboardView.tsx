@@ -19,6 +19,7 @@ import {
   Volume2,
   Send,
   Gauge,
+  History,
 } from "lucide-react";
 import {
   SupervisorStatus,
@@ -27,6 +28,7 @@ import {
   SplitTunnelMode,
   ProbeMetric,
   WindivertRepairResult,
+  StartStrategyOpts,
 } from "../../types";
 import { useI18n } from "../../i18n";
 import { HeroOrb, OrbState } from "../HeroOrb";
@@ -36,6 +38,7 @@ import { TransportsSection } from "../TransportsSection";
 import { GoalPicker } from "../GoalPicker";
 import { useAutoTune } from "../AutoTuneModal";
 import { usePingTune } from "../PingTuneModal";
+import { StrategyHistoryModal } from "../StrategyHistoryModal";
 import { AppSplitModal } from "../AppSplitModal";
 import { CustomConfigGateModal } from "../CustomConfigGateModal";
 import { NavTab } from "../Sidebar";
@@ -51,7 +54,7 @@ interface DashboardViewProps {
   onStart: () => void;
   onStop: () => void;
   onSelectStrategy: (id: string) => void;
-  onStartStrategy: (id: string) => void;
+  onStartStrategy: (id: string, opts?: StartStrategyOpts) => void;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
   onNavigateTab: (tab: NavTab) => void;
@@ -216,6 +219,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
 
     const [isCustomGateOpen, setIsCustomGateOpen] = React.useState(false);
     const [isAppSplitOpen, setIsAppSplitOpen] = React.useState(false);
+    const [isHistoryOpen, setIsHistoryOpen] = React.useState(false);
 
     // App-split one-liner: mode + selected-app count, read from the
     // same config the modal edits; refreshed on mount and after the
@@ -627,6 +631,15 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               >
                 {t.dashboard.changeStrategy}
               </button>
+              <button
+                type="button"
+                onClick={() => setIsHistoryOpen(true)}
+                title={t.strategyHistory.title}
+                className="flex items-center gap-1.5 rounded-control px-3 py-1 text-xs font-medium text-ink4 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer"
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>{t.strategyHistory.btn}</span>
+              </button>
             </div>
             {autoTuneError && (
               <p className="text-[11px] text-rose-400">{autoTuneError}</p>
@@ -666,6 +679,17 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
 
           {autoTuneModal}
           {pingTuneModal}
+          <StrategyHistoryModal
+            open={isHistoryOpen}
+            onClose={() => setIsHistoryOpen(false)}
+            onApply={onStartStrategy}
+            activeStrategyId={
+              status.state === "running" && !status.active_custom_args
+                ? status.active_strategy ?? null
+                : null
+            }
+            busy={isTransitioning || isAutoTuning || isPingTuning}
+          />
           <AppSplitModal
             isOpen={isAppSplitOpen}
             onClose={() => {

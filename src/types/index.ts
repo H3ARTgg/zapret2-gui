@@ -57,6 +57,42 @@ export interface StrategyScreenResult {
   error: string | null;
 }
 
+/** Where a strategy switch came from. `probe` and `restore` are engine
+ *  restarts inside a probe cycle and are never written to the history. */
+export type HistorySource =
+  | "manual"
+  | "auto_tune"
+  | "ping_tune"
+  | "watchdog"
+  | "history"
+  | "probe"
+  | "restore";
+
+/** Options for starting a strategy (App.handleStartStrategy). */
+export interface StartStrategyOpts {
+  /** Suppress the engine-started toast. */
+  silent?: boolean;
+  /** History tag; omitted means a manual switch. */
+  source?: HistorySource;
+  /** Measurement that picked the strategy (auto-tune / ping tune). */
+  pingMs?: number | null;
+  ok?: number;
+  total?: number;
+}
+
+/** One strategy-history entry (get_strategy_history), newest first. */
+export interface StrategyHistoryItem {
+  strategy_id: string;
+  strategy_name: string;
+  source: Exclude<HistorySource, "probe" | "restore">;
+  at_ms: number;
+  ping_ms: number | null;
+  ok: number | null;
+  total: number | null;
+  /** False when the strategy is no longer installed. */
+  available: boolean;
+}
+
 /** Ping tune: one domain measured under one strategy over fresh
  *  connections (TCP + TLS + first HTTP response). */
 export interface DomainPingResult {

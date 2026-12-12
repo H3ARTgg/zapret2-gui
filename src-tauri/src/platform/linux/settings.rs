@@ -381,6 +381,11 @@ pub(crate) fn config_dir() -> PathBuf {
     dir
 }
 
+/// `strategy_history.json`, next to `app_settings.json`.
+pub(crate) fn strategy_history_path() -> PathBuf {
+    config_dir().join("strategy_history.json")
+}
+
 fn get_settings_file_path() -> PathBuf {
     config_dir().join("app_settings.json")
 }

@@ -17,6 +17,7 @@ import {
   UpdateProgress,
   UpdatePrefs,
   SidecarStatusView,
+  StartStrategyOpts,
 } from "./types";
 import { Sidebar, NavTab } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
@@ -796,7 +797,7 @@ setEngineDebug(cfg.engine_debug ?? false);
     }
   }, [selectedStrategyId, handleRefreshProbes, strategies, t]);
 
-  const handleStartStrategy = useCallback(async (strategyId: string, opts?: { silent?: boolean }) => {
+  const handleStartStrategy = useCallback(async (strategyId: string, opts?: StartStrategyOpts) => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
     setSelectedStrategyId(strategyId);
@@ -807,6 +808,12 @@ setEngineDebug(cfg.engine_debug ?? false);
       await invoke("start_supervisor", {
         strategyId: strategyId,
         customArgs: null,
+        history: {
+          source: opts?.source ?? "manual",
+          ping_ms: opts?.pingMs ?? null,
+          ok: opts?.ok ?? null,
+          total: opts?.total ?? null,
+        },
       });
       const stratName = strategies.find((s) => s.id === strategyId)?.name || strategyId;
       // The watchdog speaks for itself with its own toast after
@@ -908,7 +915,8 @@ setEngineDebug(cfg.engine_debug ?? false);
       ) {
         const restartTarget = status.active_strategy;
         await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
+        // Same strategy re-applied after a settings change: not a switch.
+        await handleStartStrategy(restartTarget, { silent: true, source: "restore" });
       }
     } catch (err: any) {
       console.error("Failed to toggle auto-hostlist:", err);
@@ -940,7 +948,8 @@ setEngineDebug(cfg.engine_debug ?? false);
       ) {
         const restartTarget = status.active_strategy;
         await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
+        // Same strategy re-applied after a settings change: not a switch.
+        await handleStartStrategy(restartTarget, { silent: true, source: "restore" });
       }
     } catch (err: any) {
       console.error("Failed to toggle engine debug:", err);
@@ -968,7 +977,8 @@ setEngineDebug(cfg.engine_debug ?? false);
       ) {
         const restartTarget = status.active_strategy;
         await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
+        // Same strategy re-applied after a settings change: not a switch.
+        await handleStartStrategy(restartTarget, { silent: true, source: "restore" });
       }
     } catch (err: any) {
       console.error("Failed to toggle hidden driver:", err);
@@ -1001,7 +1011,8 @@ setEngineDebug(cfg.engine_debug ?? false);
       ) {
         const restartTarget = status.active_strategy;
         await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
+        // Same strategy re-applied after a settings change: not a switch.
+        await handleStartStrategy(restartTarget, { silent: true, source: "restore" });
       }
     } catch (err: any) {
       console.error("Failed to toggle QUIC→TCP mode:", err);

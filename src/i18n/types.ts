@@ -283,6 +283,29 @@ export interface Translations {
     autoTuneApplyBest: string;
     autoTuneBusy: string;
   };
+  /** Strategy history (dashboard «История» modal). */
+  strategyHistory: {
+    btn: string;
+    title: string;
+    subtitle: string;
+    empty: string;
+    sourceManual: string;
+    sourceAutoTune: string;
+    sourcePingTune: string;
+    sourceWatchdog: string;
+    sourceHistory: string;
+    current: string;
+    enable: string;
+    removed: string;
+    metricDomains: string;
+    metricScore: string;
+    today: string;
+    yesterday: string;
+    clear: string;
+    clearConfirm: string;
+    loadError: string;
+    close: string;
+  };
   /** Ping tune: rank strategies by latency over base + custom domains. */
   pingTune: {
     btn: string;

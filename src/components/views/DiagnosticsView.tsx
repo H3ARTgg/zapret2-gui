@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { DiagnosticsCard } from "../DiagnosticsCard";
 import { NetworkDoctorModal } from "../NetworkDoctorModal";
 import { ClassifierModal, ClassifierTargetRequest } from "../ClassifierModal";
-import { ClassifierSession, DiagnosticsReport, ProbeStatus } from "../../types";
+import { ClassifierSession, DiagnosticsReport, ProbeStatus, StartStrategyOpts } from "../../types";
 import { NavTab } from "../Sidebar";
 import { Wrench, HelpCircle, X } from "lucide-react";
 import { useI18n } from "../../i18n";
@@ -13,7 +13,7 @@ interface DiagnosticsViewProps {
   diagnostics: DiagnosticsReport;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
-  onSelectAndStartStrategy: (id: string) => void;
+  onSelectAndStartStrategy: (id: string, opts?: StartStrategyOpts) => void;
   onNavigateTab: (tab: NavTab) => void;
   /** Redesign stage 5: "simple" renders the compact doctor row, the
    * classifier card without the custom-domain form, and the compact

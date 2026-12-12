@@ -1,5 +1,5 @@
 import React from "react";
-import { DiagnosticsReport, LogEntry, LuaStrategy } from "../../types";
+import { DiagnosticsReport, LogEntry, LuaStrategy, StartStrategyOpts } from "../../types";
 import { NavTab } from "../Sidebar";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { LogsView } from "./LogsView";
@@ -10,7 +10,7 @@ interface DiagnosticsLogsViewProps {
   diagnostics: DiagnosticsReport;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
-  onSelectAndStartStrategy: (id: string) => void;
+  onSelectAndStartStrategy: (id: string, opts?: StartStrategyOpts) => void;
   onNavigateTab: (tab: NavTab) => void;
   logs: LogEntry[];
   onClearLogs: () => void;
