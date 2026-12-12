@@ -20,9 +20,10 @@
 - `LICENSE` сборника: MIT с тремя копирайтами (bol-van, Flowseal, kinlay0).
   Стратегии — компиляция работ сообщества (bol-van, Flowseal и другие),
   kinlay0 — собиратель и портировщик на zapret2.
-- `translate.py` — транслятор, которым из этих .bat сгенерирован модуль
+- Транслятор — общий для всех импортированных сборников:
+  `../translate.py`, он генерирует модуль
   `src-tauri/src/engine/imported_strategies.rs`. Перегенерация:
-  `python3 translate.py` из этой папки.
+  `python3 translate.py` из папки `strategies/imported/`.
 
 ## Как стратегии попадают в программу
 

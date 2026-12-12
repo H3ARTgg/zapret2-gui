@@ -2357,7 +2357,8 @@ impl Supervisor {
         args
     }
 
-    /// Builds winws2 arguments for an imported kinlay0 strategy.
+    /// Builds winws2 arguments for an imported strategy (kinlay0 or
+    /// Flowseal 2.0 collection).
     /// Pure: the caller resolves the filesystem-shaped inputs (the
     /// auto-hostlist path and the list resolver, same shape as
     /// branch 4's l()) so tests can pin the output.
@@ -2387,10 +2388,19 @@ impl Supervisor {
         let mut args: Vec<String> = vec![
             "--wf-tcp-out=80,443,2053,2083,2087,2096,8443".into(),
             "--wf-udp-out=443,19294-19344,50000-65535".into(),
-            "--lua-init=@zapret-lib.lua".into(),
-            "--lua-init=@zapret-antidpi.lua".into(),
-            "--lua-init=@zapret-auto.lua".into(),
         ];
+        // Global switches the collection's header carries (Flowseal 2.0:
+        // --wf-tcp-empty / --ipcache-hostname for the YouTube WS window
+        // tricks, inline --blob=name:0x.. payloads). Empty for kinlay0.
+        args.extend(imported.global_args.iter().map(|a| a.to_string()));
+        args.extend([
+            "--lua-init=@zapret-lib.lua".to_string(),
+            "--lua-init=@zapret-antidpi.lua".to_string(),
+            "--lua-init=@zapret-auto.lua".to_string(),
+        ]);
+        // Collection Lua on top of the stock libraries: files shipped in
+        // bin/ (wssize-*.lua, quic-upgrade.lua) and inline Lua code.
+        args.extend(imported.lua_inits.iter().map(|a| a.to_string()));
         for name in imported.blobs {
             if let Some(file) = crate::engine::imported_strategies::blob_file(name) {
                 args.push(format!("--blob={}:@{}", name, file));
@@ -4497,11 +4507,18 @@ mod tests {
     #[test]
     fn test_imported_args_shape_for_all_strategies() {
         let all = crate::engine::imported_strategies::all();
+        let count = |c: &str| all.iter().filter(|s| s.collection == c).count();
         assert_eq!(
-            all.len(),
+            count("kinlay0"),
             26,
             "kinlay0 groups 1+2+circular are exactly 26 strategies (7 + 17 + 2)"
         );
+        assert_eq!(
+            count("flowseal2"),
+            24,
+            "Flowseal 2.0.0 ships 24 general*.bat"
+        );
+        assert_eq!(all.len(), 50);
         for strat in all {
             let args = imported_test_args(strat.id, None);
             // Our root capture first, stock lua inits, no collection
@@ -4510,7 +4527,7 @@ mod tests {
             assert_eq!(args[1], "--wf-udp-out=443,19294-19344,50000-65535", "{}", strat.id);
             assert_eq!(
                 args.iter().filter(|a| a.starts_with("--lua-init=")).count(),
-                3,
+                3 + strat.lua_inits.len(),
                 "{}",
                 strat.id
             );
@@ -4534,12 +4551,16 @@ mod tests {
                     );
                 }
             }
-            // The .bat game sections are dropped: 9 profiles become 7.
+            // The .bat game sections are dropped: every profile left is
+            // one section (kinlay0: 9 profiles become 7).
             let sections: Vec<&String> = args
                 .iter()
                 .filter(|a| a.starts_with("--new="))
                 .collect();
-            assert_eq!(sections.len(), 7, "{}", strat.id);
+            assert_eq!(sections.len(), strat.profiles.len(), "{}", strat.id);
+            if strat.collection == "kinlay0" {
+                assert_eq!(sections.len(), 7, "{}", strat.id);
+            }
             // Blob completeness: every blob a desync chain references
             // is registered our way before the profiles start. Blob
             // references come as blob= (fake payload),
@@ -4565,11 +4586,15 @@ mod tests {
                         {
                             continue;
                         }
-                        let reg = format!("--blob={}:@", name);
+                        // Registered from a file (--blob=name:@file), inline
+                        // (--blob=name:0x..) or as a Lua global set by an
+                        // inline --lua-init=name=... before the profiles.
+                        let reg = format!("--blob={}:", name);
+                        let lua = format!("--lua-init={}=", name);
                         assert!(
                             args[..first_section]
                                 .iter()
-                                .any(|a| a.starts_with(&reg)),
+                                .any(|a| a.starts_with(&reg) || a.starts_with(&lua)),
                             "{}: blob {} used but not registered",
                             strat.id,
                             name
@@ -4628,6 +4653,75 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a == "--blob=tls_steamchat:@tls_clienthello_steam_chat_com.bin"));
+    }
+
+    #[test]
+    fn test_flowseal2_youtube_ws_and_templates() {
+        // Flowseal 2.0's defining traits, pinned so a translator or pin
+        // change cannot silently drop them: the default YouTube WS mode
+        // (ws-disorder) puts the googlevideo window profile first, with
+        // its two global switches and Lua files; --import templates are
+        // expanded into plain exclude lines.
+        for strat in crate::engine::imported_strategies::all()
+            .iter()
+            .filter(|s| s.collection == "flowseal2")
+        {
+            let args = imported_test_args(strat.id, None);
+            let first = args.iter().position(|a| a.starts_with("--new=")).unwrap();
+            assert_eq!(args[first], "--new=googlevideows", "{}", strat.id);
+            let ws = section_of(&args, "googlevideows");
+            assert!(ws
+                .iter()
+                .any(|a| a == "--lua-desync=wssize:wsize=1:scale=1"));
+            assert!(ws.iter().any(|a| a == "--lua-desync=wssize_first_retry"));
+            for global in ["--wf-tcp-empty=1", "--ipcache-hostname=1"] {
+                assert!(args[..first].iter().any(|a| a == global), "{}: {}", strat.id, global);
+            }
+            for lua in [
+                "--lua-init=@wssize-compensate.lua",
+                "--lua-init=@wssize-retry.lua",
+            ] {
+                assert!(
+                    args[..first].iter().any(|a| a == lua),
+                    "{}: {}",
+                    strat.id,
+                    lua
+                );
+            }
+            assert!(!args.iter().any(|a| a.starts_with("--template") || a.starts_with("--import")));
+            let tls = section_of(&args, "domain_tls");
+            for line in [
+                "--hostlist-exclude=lists/list-exclude-user.txt",
+                "--ipset-exclude=lists/ipset-exclude-user.txt",
+            ] {
+                assert!(tls.iter().any(|a| a == line), "{}: {}", strat.id, line);
+            }
+        }
+        // The QUIC v2 upgrade ships only with the four strategies that use it.
+        let alt7 = imported_test_args("flowseal2-alt7", None);
+        assert!(alt7.iter().any(|a| a == "--lua-init=@quic-upgrade.lua"));
+        assert!(alt7.iter().any(|a| a == "--lua-desync=quic_upgrade"));
+        let general = imported_test_args("flowseal2-general", None);
+        assert!(!general.iter().any(|a| a.contains("quic-upgrade")));
+    }
+
+    #[test]
+    fn test_imported_lua_files_ship_in_bin() {
+        // Every @file a strategy loads must exist in the repo bin/:
+        // make_portable copies it next to winws2.exe, and a missing
+        // init file is a hard engine start failure.
+        let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin");
+        for strat in crate::engine::imported_strategies::all() {
+            for init in strat.lua_inits {
+                if let Some(file) = init.strip_prefix("--lua-init=@") {
+                    assert!(bin.join(file).is_file(), "{}: {} missing in bin/", strat.id, file);
+                }
+            }
+            for name in strat.blobs {
+                let file = crate::engine::imported_strategies::blob_file(name).unwrap();
+                assert!(bin.join(file).is_file(), "{}: blob file {} missing in bin/", strat.id, file);
+            }
+        }
     }
 
     #[test]

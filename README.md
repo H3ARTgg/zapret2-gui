@@ -89,7 +89,7 @@ Linux-версия уже написана и живёт в ветке dev: то
 ## Спасибо
 
 - [bol-van](https://github.com/bol-van/zapret2) — движок zapret2 и сам метод обхода DPI.
-- [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) — стратегии и списки доменов.
+- [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) — стратегии и списки доменов; 24 официальные стратегии релиза 2.0.0 под zapret2 подключены как «Flowseal 2.0» (см. `strategies/imported/flowseal2/README.md`).
 - [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) — сборник стратегий сообщества: 26 стратегий автоподбора (двойной и одиночный фейк, хост-фейк с TS, клон ClientHello, EXP и продолжения семейств ALT, SIMPLE FAKE, FAKE TLS AUTO, LEGACY, оркестратор CIRCULAR) взяты из него.
 - [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) — идеи интерфейса.
 

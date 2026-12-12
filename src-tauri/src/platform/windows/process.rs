@@ -337,7 +337,7 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
         custom_args: None,
     });
 
-    // 2b. Imported community strategies (kinlay0 collection, pinned
+    // 2b. Imported strategies (kinlay0 and Flowseal 2.0 collections, pinned
     // commit): argument-vector strategies for winws2, registered from
     // the shared registry in engine::imported_strategies; the
     // supervisor builds their arguments from the vendored .bat
@@ -348,8 +348,8 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
             name: meta.name.into(),
             filename: format!("{} (winws2)", meta.filename),
             path: PathBuf::from(format!(
-                "strategies/imported/kinlay0/{}",
-                meta.filename
+                "strategies/imported/{}/{}",
+                meta.collection, meta.filename
             )),
             size_bytes: meta.size_bytes,
             description: meta.description.into(),

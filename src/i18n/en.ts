@@ -312,6 +312,7 @@ export const en: Translations = {
     samplesLabel: "Samples per domain",
     scopeLabel: "Strategies to test",
     scopeMain: "Main ({n})",
+    scopeFlowseal2: "Flowseal 2.0 ({n})",
     scopeAll: "All ({n})",
     etaHint: "About {min}–{max} min.",
     start: "Start",

@@ -41,6 +41,33 @@ export const AUTO_TUNE_CANDIDATES = [
   "firstbyte",
   "syndata",
   "ipfrag",
+  // Official Flowseal 2.0 strategies (native winws2, imported from the
+  // 2.0.0 release): the upstream successor of the flowseal-* engines
+  // above, probed right after them and before the community pool.
+  "flowseal2-general",
+  "flowseal2-alt",
+  "flowseal2-alt2",
+  "flowseal2-alt3",
+  "flowseal2-alt4",
+  "flowseal2-alt5",
+  "flowseal2-alt6",
+  "flowseal2-alt7",
+  "flowseal2-alt8",
+  "flowseal2-alt9",
+  "flowseal2-alt10",
+  "flowseal2-alt11",
+  "flowseal2-alt12",
+  "flowseal2-alt13",
+  "flowseal2-alt14",
+  "flowseal2-exp",
+  "flowseal2-fake-tls-auto",
+  "flowseal2-fake-tls-auto-alt",
+  "flowseal2-fake-tls-auto-alt2",
+  "flowseal2-fake-tls-auto-alt3",
+  "flowseal2-fake-tls-auto-alt4",
+  "flowseal2-simple-fake",
+  "flowseal2-simple-fake-alt",
+  "flowseal2-simple-fake-alt2",
   // Imported kinlay0 strategies: new techniques, probed after the
   // proven candidates — they exist for providers where the whole
   // standard pool fails.

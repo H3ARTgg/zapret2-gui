@@ -32,16 +32,21 @@ import {
  */
 
 /** "Main" scope: the proven shipped engines, without the imported
- *  kinlay0 experiments (which exist for providers where all of these
- *  fail). Same order as auto-tune. */
+ *  collections (Flowseal 2.0 has its own scope; the kinlay0 pool exists
+ *  for providers where everything else fails). Same order as auto-tune. */
 export const PING_TUNE_MAIN_CANDIDATES = AUTO_TUNE_CANDIDATES.filter(
-  (id) => !id.startsWith("kinlay0-")
+  (id) => !id.startsWith("kinlay0-") && !id.startsWith("flowseal2-")
+);
+
+/** "Flowseal 2.0" scope: the official 2.0.0 strategies only. */
+export const PING_TUNE_FLOWSEAL2_CANDIDATES = AUTO_TUNE_CANDIDATES.filter((id) =>
+  id.startsWith("flowseal2-")
 );
 
 const MAX_DOMAINS = 40; // mirrors PING_TUNE_MAX_DOMAINS in probes.rs
 const CONCURRENCY = 6; // mirrors PING_TUNE_CONCURRENCY in probes.rs
 
-type Scope = "main" | "all";
+type Scope = "main" | "flowseal2" | "all";
 
 function isViable(r: StrategyPingResult): boolean {
   return r.engine_running && r.error == null && r.reachable > 0;
@@ -152,7 +157,12 @@ export function usePingTune({
     void loadDomains();
   }, [loadDomains]);
 
-  const candidates = scope === "all" ? AUTO_TUNE_CANDIDATES : PING_TUNE_MAIN_CANDIDATES;
+  const candidates =
+    scope === "all"
+      ? AUTO_TUNE_CANDIDATES
+      : scope === "flowseal2"
+        ? PING_TUNE_FLOWSEAL2_CANDIDATES
+        : PING_TUNE_MAIN_CANDIDATES;
   const chosenDomains = useMemo(() => {
     if (!domainSets) return [];
     return [...domainSets.base, ...domainSets.custom].filter((d) => selected.has(d));
@@ -551,6 +561,9 @@ export function usePingTune({
                   >
                     <option value="main">
                       {fill(tp.scopeMain, { n: PING_TUNE_MAIN_CANDIDATES.length })}
+                    </option>
+                    <option value="flowseal2">
+                      {fill(tp.scopeFlowseal2, { n: PING_TUNE_FLOWSEAL2_CANDIDATES.length })}
                     </option>
                     <option value="all">{fill(tp.scopeAll, { n: AUTO_TUNE_CANDIDATES.length })}</option>
                   </select>

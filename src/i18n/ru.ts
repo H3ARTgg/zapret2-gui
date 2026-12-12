@@ -312,6 +312,7 @@ export const ru: Translations = {
     samplesLabel: "Замеров на домен",
     scopeLabel: "Какие стратегии проверять",
     scopeMain: "Основные ({n})",
+    scopeFlowseal2: "Flowseal 2.0 ({n})",
     scopeAll: "Все ({n})",
     etaHint: "Примерно {min}–{max} мин.",
     start: "Начать замер",

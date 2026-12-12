@@ -312,6 +312,7 @@ export const uk: Translations = {
     samplesLabel: "Вимірів на домен",
     scopeLabel: "Які стратегії перевіряти",
     scopeMain: "Основні ({n})",
+    scopeFlowseal2: "Flowseal 2.0 ({n})",
     scopeAll: "Усі ({n})",
     etaHint: "Приблизно {min}–{max} хв.",
     start: "Почати вимір",

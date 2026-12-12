@@ -319,6 +319,7 @@ export interface Translations {
     samplesLabel: string;
     scopeLabel: string;
     scopeMain: string;
+    scopeFlowseal2: string;
     scopeAll: string;
     etaHint: string;
     start: string;
