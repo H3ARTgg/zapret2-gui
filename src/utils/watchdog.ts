@@ -38,8 +38,17 @@ export function setAutoTuneModalOpenFlag(open: boolean): void {
   autoTuneModalOpen = open;
 }
 
+// The ping-tune modal restarts the engine per strategy exactly like
+// auto-tune, so every gate that waits out the auto-tune modal must wait
+// it out too: isAutoTuneModalOpen() reports either one.
+let pingTuneModalOpen = false;
+
+export function setPingTuneModalOpenFlag(open: boolean): void {
+  pingTuneModalOpen = open;
+}
+
 export function isAutoTuneModalOpen(): boolean {
-  return autoTuneModalOpen;
+  return autoTuneModalOpen || pingTuneModalOpen;
 }
 
 let classifierModalOpen = false;

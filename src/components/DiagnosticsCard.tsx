@@ -14,6 +14,7 @@ import {
   Zap,
   Loader2,
   X,
+  Gauge,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { DiagnosticsReport, ProbeMetric } from "../types";
@@ -21,6 +22,7 @@ import { NavTab } from "./Sidebar";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
 import { useAutoTune } from "./AutoTuneModal";
+import { usePingTune } from "./PingTuneModal";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
 
 // The candidate list moved to AutoTuneModal.tsx with the cycle itself;
@@ -55,6 +57,11 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
     // useAutoTune; this card only hosts the header button and the
     // action-error banner the cycle reports into.
     const { isAutoTuning, startAutoTune, autoTuneModal } = useAutoTune({
+      onSelectAndStartStrategy,
+      onNavigateTab,
+      onError: setActionError,
+    });
+    const { isPingTuning, openPingTune, pingTuneModal } = usePingTune({
       onSelectAndStartStrategy,
       onNavigateTab,
       onError: setActionError,
@@ -309,19 +316,35 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={startAutoTune}
-            disabled={isAutoTuning}
-            className="flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-2.5 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 hover:text-ink transition-all cursor-pointer shadow-sm shadow-accent/10 disabled:opacity-50"
-          >
-            {isAutoTuning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
-            )}
-            <span>{isAutoTuning ? t.diagnostics.autoTuneRunning : t.diagnostics.autoTuneBtn}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openPingTune}
+              disabled={isAutoTuning}
+              title={t.pingTune.modalTitle}
+              className="flex items-center gap-1.5 rounded-control border border-line px-2.5 py-1 text-xs font-medium text-ink3 hover:text-ink hover:bg-hovert transition-all cursor-pointer disabled:opacity-50"
+            >
+              {isPingTuning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Gauge className="h-3.5 w-3.5" />
+              )}
+              <span>{isPingTuning ? t.pingTune.running : t.pingTune.btn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={startAutoTune}
+              disabled={isAutoTuning || isPingTuning}
+              className="flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-2.5 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 hover:text-ink transition-all cursor-pointer shadow-sm shadow-accent/10 disabled:opacity-50"
+            >
+              {isAutoTuning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+              )}
+              <span>{isAutoTuning ? t.diagnostics.autoTuneRunning : t.diagnostics.autoTuneBtn}</span>
+            </button>
+          </div>
         </div>
 
         {/* 6 Monitored Target Cards */}
@@ -452,6 +475,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
 
         {/* Auto-tune results modal + classifier (shared hook) */}
         {autoTuneModal}
+        {pingTuneModal}
       </div>
     );
   }

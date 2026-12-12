@@ -615,83 +615,78 @@ impl DiagnosticsService {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let blocked = |msg: &str| ProbeMetric {
-            target: clean.into(),
-            status: ProbeStatus::Blocked,
-            latency_ms: None,
-            dns_ms: None,
-            tcp_ms: None,
-            http_status: None,
-            packet_loss_pct: 100.0,
-            last_checked_epoch: now_epoch,
-            ip_address: None,
-            message: msg.into(),
-        };
 
-        if clean.is_empty() {
-            return blocked("Пустая цель для пробы");
+        match validate_untrusted_target(clean).await {
+            Ok(target) => {
+                self.measure_endpoint_with(
+                    &self.untrusted_client,
+                    &target.host,
+                    &target.host,
+                    target.port,
+                    &target.url,
+                    None,
+                )
+                .await
+            }
+            Err(msg) => ProbeMetric {
+                target: clean.into(),
+                status: ProbeStatus::Blocked,
+                latency_ms: None,
+                dns_ms: None,
+                tcp_ms: None,
+                http_status: None,
+                packet_loss_pct: 100.0,
+                last_checked_epoch: now_epoch,
+                ip_address: None,
+                message: msg,
+            },
         }
-        if clean.starts_with("http://") {
-            return blocked("HTTP запрещён для произвольных проб — используйте HTTPS");
-        }
-        let url_str = if clean.starts_with("https://") {
-            clean.to_string()
-        } else {
-            let hostport = clean.split('/').next().unwrap_or(clean);
-            format!("https://{}", hostport)
-        };
-        let parsed = match reqwest::Url::parse(&url_str) {
-            Ok(u) if u.scheme() == "https" => u,
-            _ => return blocked("Некорректный URL — разрешён только HTTPS"),
-        };
-        let host = parsed.host_str().unwrap_or_default().to_string();
-        if host.is_empty() {
-            return blocked("Не указан хост цели");
-        }
-        let port = parsed.port_or_known_default().unwrap_or(443);
+    }
 
-        // 1. IP literals must be publicly routable.
-        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-            if !is_public_ip(&ip) {
-                return blocked("Приватные и локальные IP запрещены для проб");
-            }
-        } else {
-            // 2. Block localhost-style hostnames outright.
-            let h = host.to_lowercase();
-            if h == "localhost"
-                || h.ends_with(".localhost")
-                || h.ends_with(".local")
-                || h.ends_with(".internal")
-                || h.ends_with(".invalid")
-            {
-                return blocked("Локальные хосты запрещены для проб");
-            }
-            // 3. DNS-rebinding guard: resolve and require every returned
-            // address to be publicly routable.
-            match timeout(
-                Duration::from_millis(2000),
-                lookup_host(format!("{}:{}", host, port)),
-            )
-            .await
-            {
-                Ok(Ok(addrs)) => {
-                    let mut any = false;
-                    for a in addrs {
-                        any = true;
-                        if !is_public_ip(&a.ip()) {
-                            return blocked("Хост резолвится в приватный IP — проба запрещена");
-                        }
-                    }
-                    if !any {
-                        return blocked("Хост не резолвится в IP-адреса");
-                    }
-                }
-                _ => return blocked("Ошибка DNS при проверке цели пробы"),
-            }
+    /// Ping tune: measures every domain through the engine that is
+    /// running right now. Each sample opens a FRESH connection (TCP +
+    /// TLS + first HTTP response) on a client with pooling disabled:
+    /// the strategy only acts on connection setup (ClientHello desync),
+    /// so a pooled keep-alive connection — possibly opened under the
+    /// previous strategy — would measure nothing about this one.
+    ///
+    /// Domains are user-supplied, so every one passes the same M-6 gate
+    /// as `probe_custom` (HTTPS only, public addresses only), and
+    /// redirects are not followed at all: the first response is enough.
+    pub async fn ping_domains(&self, domains: &[String], samples: u32) -> Vec<DomainPingResult> {
+        let samples = samples.clamp(1, PING_TUNE_MAX_SAMPLES);
+        let client = reqwest::Client::builder()
+            .timeout(PING_TUNE_SAMPLE_TIMEOUT)
+            .connect_timeout(Duration::from_millis(2500))
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_max_idle_per_host(0)
+            .danger_accept_invalid_certs(false)
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .build()
+            .unwrap_or_default();
+
+        let limiter = Arc::new(tokio::sync::Semaphore::new(PING_TUNE_CONCURRENCY));
+        let mut set = tokio::task::JoinSet::new();
+        for (index, domain) in domains.iter().enumerate() {
+            let client = client.clone();
+            let limiter = limiter.clone();
+            let domain = domain.clone();
+            set.spawn(async move {
+                let _permit = limiter.acquire_owned().await.ok();
+                (index, ping_one_domain(&client, &domain, samples).await)
+            });
         }
 
-        self.measure_endpoint_with(&self.untrusted_client, &host, &host, port, &url_str, None)
-            .await
+        let mut out: Vec<(usize, DomainPingResult)> = Vec::with_capacity(domains.len());
+        while let Some(joined) = set.join_next().await {
+            if let Ok(pair) = joined {
+                out.push(pair);
+            }
+        }
+        // Input order, not completion order: the UI lists domains as
+        // the user picked them.
+        out.sort_by_key(|(i, _)| *i);
+        out.into_iter().map(|(_, r)| r).collect()
     }
 
     /// Runs all diagnostic probes concurrently and updates current report.
@@ -842,6 +837,385 @@ pub(crate) fn is_public_ip(ip: &std::net::IpAddr) -> bool {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Ping tune: rank strategies by latency over a domain set             */
+/* ------------------------------------------------------------------ */
+
+/// Built-in domains for the ping tune: the hosts the shipped hostlists
+/// exist for. They sit in the strategies' lists, so the engine really
+/// desyncs them — a domain outside every hostlist would read the same
+/// under every strategy and could not rank anything.
+pub const PING_TUNE_BASE_DOMAINS: &[&str] = &[
+    "www.youtube.com",
+    "i.ytimg.com",
+    "yt3.ggpht.com",
+    "discord.com",
+    "gateway.discord.gg",
+    "cdn.discordapp.com",
+];
+
+/// Cap on domains per strategy: each one costs up to
+/// `samples × PING_TUNE_SAMPLE_TIMEOUT` when blocked.
+pub const PING_TUNE_MAX_DOMAINS: usize = 40;
+/// Cap on samples per domain.
+pub const PING_TUNE_MAX_SAMPLES: u32 = 5;
+/// Default samples per domain when the caller sends none.
+pub const PING_TUNE_DEFAULT_SAMPLES: u32 = 3;
+/// Domains measured at the same time. Samples of one domain stay
+/// sequential so they never compete with each other.
+const PING_TUNE_CONCURRENCY: usize = 6;
+const PING_TUNE_SAMPLE_TIMEOUT: Duration = Duration::from_millis(3500);
+const PING_TUNE_SAMPLE_GAP: Duration = Duration::from_millis(120);
+/// A domain that failed this many samples in a row with none answered
+/// is called blocked without spending the remaining samples.
+const PING_TUNE_GIVE_UP_AFTER: u32 = 2;
+
+/// One domain measured under one strategy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainPingResult {
+    pub domain: String,
+    /// Operational: every sample answered. Degraded: some did.
+    /// Blocked: none did (or the target was refused by the M-6 gate).
+    pub status: ProbeStatus,
+    pub ok_samples: u32,
+    pub total_samples: u32,
+    /// Median time to the first HTTP response on a fresh connection.
+    pub median_ms: Option<u64>,
+    pub min_ms: Option<u64>,
+    /// Last failure reason; empty when every sample answered.
+    pub message: String,
+}
+
+/// One strategy measured over the whole domain set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrategyPingResult {
+    pub strategy_id: String,
+    pub strategy_name: String,
+    pub domains: Vec<DomainPingResult>,
+    /// Domains with at least one answered sample.
+    pub reachable: u32,
+    pub total: u32,
+    /// Share of failed samples over all domains, 0-100.
+    pub loss_pct: f32,
+    /// Median of the reachable domains' medians. None when nothing
+    /// answered.
+    pub median_ms: Option<u64>,
+    pub engine_running: bool,
+    pub error: Option<String>,
+}
+
+impl StrategyPingResult {
+    /// Builds the aggregate from per-domain results.
+    pub fn from_domains(
+        strategy_id: String,
+        strategy_name: String,
+        domains: Vec<DomainPingResult>,
+        engine_running: bool,
+        error: Option<String>,
+    ) -> Self {
+        let total = domains.len() as u32;
+        let reachable = domains.iter().filter(|d| d.ok_samples > 0).count() as u32;
+        let sent: u32 = domains.iter().map(|d| d.total_samples).sum();
+        let ok: u32 = domains.iter().map(|d| d.ok_samples).sum();
+        let loss_pct = if sent == 0 {
+            100.0
+        } else {
+            ((sent - ok) as f32 / sent as f32) * 100.0
+        };
+        let mut medians: Vec<u64> = domains.iter().filter_map(|d| d.median_ms).collect();
+        let median_ms = median(&mut medians);
+        Self {
+            strategy_id,
+            strategy_name,
+            domains,
+            reachable,
+            total,
+            loss_pct,
+            median_ms,
+            engine_running,
+            error,
+        }
+    }
+
+    /// Error result: nothing was measured.
+    pub fn failed(strategy_id: &str, strategy_name: &str, error: &str) -> Self {
+        Self {
+            strategy_id: strategy_id.to_string(),
+            strategy_name: strategy_name.to_string(),
+            domains: Vec::new(),
+            reachable: 0,
+            total: 0,
+            loss_pct: 100.0,
+            median_ms: None,
+            engine_running: false,
+            error: Some(error.to_string()),
+        }
+    }
+
+    /// Usable as a winner: the engine really ran, nothing failed and at
+    /// least one domain answered.
+    pub fn is_viable(&self) -> bool {
+        self.engine_running && self.error.is_none() && self.reachable > 0
+    }
+}
+
+/// Canonical ping-tune ranking, mirrored by PingTuneModal.tsx:
+/// viable first; more reachable domains; then fewer lost samples
+/// (in whole-5% buckets, so noise of one sample does not outrank a
+/// clearly faster strategy); then lower median latency.
+pub fn compare_ping_results(a: &StrategyPingResult, b: &StrategyPingResult) -> Ordering {
+    b.is_viable()
+        .cmp(&a.is_viable())
+        .then_with(|| b.reachable.cmp(&a.reachable))
+        .then_with(|| loss_bucket(a.loss_pct).cmp(&loss_bucket(b.loss_pct)))
+        .then_with(|| {
+            a.median_ms
+                .unwrap_or(u64::MAX)
+                .cmp(&b.median_ms.unwrap_or(u64::MAX))
+        })
+}
+
+fn loss_bucket(loss_pct: f32) -> u32 {
+    (loss_pct.max(0.0) / 5.0).floor() as u32
+}
+
+/// Median of a sample set (mean of the two middle values for an even
+/// count). Sorts in place. None for an empty set.
+pub fn median(values: &mut [u64]) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        Some(values[mid])
+    } else {
+        Some((values[mid - 1] + values[mid]) / 2)
+    }
+}
+
+/// Normalizes one hostlist line or typed entry into a bare host for
+/// the ping tune. Accepts `host`, `https://host/path`, `host:port`,
+/// `*.host`, `.host`. Returns None for comments, CIDRs, wildcards in
+/// the middle, IPv6 literals and anything that is not a plausible
+/// hostname or IPv4 address — the M-6 gate still runs on the result.
+pub fn normalize_ping_domain(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_lowercase();
+    if s.is_empty() || s.starts_with('#') {
+        return None;
+    }
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    // Path / query: a CIDR also has a '/', so only cut when a scheme
+    // was present or the tail is not a prefix length.
+    if let Some((host, tail)) = s.split_once('/') {
+        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+            return None; // CIDR (1.2.3.0/24)
+        }
+        s = host.to_string();
+    }
+    if s.starts_with('[') || s.matches(':').count() > 1 {
+        return None; // IPv6
+    }
+    if let Some((host, _port)) = s.split_once(':') {
+        s = host.to_string();
+    }
+    let s = s.trim_start_matches("*.").trim_start_matches('.').trim_end_matches('.');
+    if s.is_empty() || s.len() > 253 || !s.contains('.') {
+        return None;
+    }
+    let ok_chars = s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    let ok_labels = s
+        .split('.')
+        .all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-'));
+    if !ok_chars || !ok_labels {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+/// Normalizes, dedupes (first occurrence wins) and caps a domain list.
+pub fn normalize_ping_domains<'a, I>(raw: I, limit: usize) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(d) = normalize_ping_domain(item) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// Status of one domain from its answered/sent counts.
+pub fn domain_status(ok_samples: u32, total_samples: u32) -> ProbeStatus {
+    if ok_samples == 0 {
+        ProbeStatus::Blocked
+    } else if ok_samples < total_samples {
+        ProbeStatus::Degraded
+    } else {
+        ProbeStatus::Operational
+    }
+}
+
+async fn ping_one_domain(client: &reqwest::Client, domain: &str, samples: u32) -> DomainPingResult {
+    let refused = |msg: String| DomainPingResult {
+        domain: domain.to_string(),
+        status: ProbeStatus::Blocked,
+        ok_samples: 0,
+        total_samples: 0,
+        median_ms: None,
+        min_ms: None,
+        message: msg,
+    };
+    let target = match validate_untrusted_target(domain).await {
+        Ok(t) => t,
+        Err(msg) => return refused(msg),
+    };
+
+    let mut times: Vec<u64> = Vec::new();
+    let mut sent = 0u32;
+    let mut fails_in_row = 0u32;
+    let mut last_error = String::new();
+    for i in 0..samples {
+        if i > 0 {
+            sleep(PING_TUNE_SAMPLE_GAP).await;
+        }
+        sent += 1;
+        let start = Instant::now();
+        match client.get(&target.url).send().await {
+            // Any HTTP answer means the TLS handshake got through the
+            // DPI: status codes (403, 404, 301) do not matter here.
+            Ok(resp) => {
+                times.push(start.elapsed().as_millis() as u64);
+                drop(resp);
+                fails_in_row = 0;
+            }
+            Err(e) => {
+                fails_in_row += 1;
+                last_error = if e.is_timeout() {
+                    "Таймаут: ответ не пришёл".to_string()
+                } else if e.is_connect() {
+                    "Соединение не установлено (TCP/TLS/DPI)".to_string()
+                } else {
+                    format!("Ошибка запроса: {}", e)
+                };
+                if times.is_empty() && fails_in_row >= PING_TUNE_GIVE_UP_AFTER {
+                    break;
+                }
+            }
+        }
+    }
+
+    let ok = times.len() as u32;
+    let min_ms = times.iter().copied().min();
+    let median_ms = median(&mut times);
+    DomainPingResult {
+        domain: domain.to_string(),
+        status: domain_status(ok, sent),
+        ok_samples: ok,
+        total_samples: sent,
+        median_ms,
+        min_ms,
+        message: if ok == sent {
+            String::new()
+        } else {
+            last_error
+        },
+    }
+}
+
+/// A target that passed the M-6 gate.
+struct ValidatedTarget {
+    url: String,
+    host: String,
+    port: u16,
+}
+
+/// SECURITY (M-6): the gate for every IPC-supplied probe target —
+/// HTTPS only, no private/loopback/link-local targets (including a
+/// DNS-rebinding check). Shared by `probe_custom` and the ping tune.
+async fn validate_untrusted_target(clean: &str) -> Result<ValidatedTarget, String> {
+    if clean.is_empty() {
+        return Err("Пустая цель для пробы".into());
+    }
+    if clean.starts_with("http://") {
+        return Err("HTTP запрещён для произвольных проб — используйте HTTPS".into());
+    }
+    let url_str = if clean.starts_with("https://") {
+        clean.to_string()
+    } else {
+        let hostport = clean.split('/').next().unwrap_or(clean);
+        format!("https://{}", hostport)
+    };
+    let parsed = match reqwest::Url::parse(&url_str) {
+        Ok(u) if u.scheme() == "https" => u,
+        _ => return Err("Некорректный URL — разрешён только HTTPS".into()),
+    };
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    if host.is_empty() {
+        return Err("Не указан хост цели".into());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    // 1. IP literals must be publicly routable.
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !is_public_ip(&ip) {
+            return Err("Приватные и локальные IP запрещены для проб".into());
+        }
+    } else {
+        // 2. Block localhost-style hostnames outright.
+        let h = host.to_lowercase();
+        if h == "localhost"
+            || h.ends_with(".localhost")
+            || h.ends_with(".local")
+            || h.ends_with(".internal")
+            || h.ends_with(".invalid")
+        {
+            return Err("Локальные хосты запрещены для проб".into());
+        }
+        // 3. DNS-rebinding guard: resolve and require every returned
+        // address to be publicly routable.
+        match timeout(
+            Duration::from_millis(2000),
+            lookup_host(format!("{}:{}", host, port)),
+        )
+        .await
+        {
+            Ok(Ok(addrs)) => {
+                let mut any = false;
+                for a in addrs {
+                    any = true;
+                    if !is_public_ip(&a.ip()) {
+                        return Err("Хост резолвится в приватный IP — проба запрещена".into());
+                    }
+                }
+                if !any {
+                    return Err("Хост не резолвится в IP-адреса".into());
+                }
+            }
+            _ => return Err("Ошибка DNS при проверке цели пробы".into()),
+        }
+    }
+
+    Ok(ValidatedTarget {
+        url: url_str,
+        host,
+        port,
+    })
+}
+
 /// Splits a `host`, `host:port`, `[::1]` or `[::1]:port` input into (host, port).
 /// IPv6-aware: a bare IPv6 literal (multiple colons, no brackets) is never split.
 fn parse_host_port(input: &str) -> (String, u16) {
@@ -879,8 +1253,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        download_body_sample, is_public_ip, parse_host_port, select_finalists, BodyCheck,
-        BodyVerdict, DiagnosticsService, ProbeStatus, StrategyScreenResult,
+        compare_ping_results, domain_status, download_body_sample, is_public_ip, median,
+        normalize_ping_domain, normalize_ping_domains, parse_host_port, select_finalists,
+        BodyCheck, BodyVerdict, DiagnosticsService, DomainPingResult, ProbeStatus,
+        StrategyPingResult, StrategyScreenResult,
     };
 
     /// Behaviors for the local test HTTP server (one connection).
@@ -1177,5 +1553,185 @@ mod tests {
         // Bare IPv6 literal must not be split on colons
         assert_eq!(parse_host_port("::1"), ("::1".to_string(), 443));
         assert_eq!(parse_host_port("example.com:notaport"), ("example.com:notaport".to_string(), 443));
+    }
+
+    /* ---------------- ping tune ---------------- */
+
+    fn dom(name: &str, ok: u32, sent: u32, med: Option<u64>) -> DomainPingResult {
+        DomainPingResult {
+            domain: name.into(),
+            status: domain_status(ok, sent),
+            ok_samples: ok,
+            total_samples: sent,
+            median_ms: med,
+            min_ms: med,
+            message: String::new(),
+        }
+    }
+
+    fn ping(id: &str, domains: Vec<DomainPingResult>) -> StrategyPingResult {
+        StrategyPingResult::from_domains(id.into(), id.into(), domains, true, None)
+    }
+
+    #[test]
+    fn test_median() {
+        assert_eq!(median(&mut []), None);
+        assert_eq!(median(&mut [7]), Some(7));
+        assert_eq!(median(&mut [30, 10, 20]), Some(20));
+        assert_eq!(median(&mut [40, 10, 30, 20]), Some(25));
+    }
+
+    #[test]
+    fn test_domain_status() {
+        assert_eq!(domain_status(0, 3), ProbeStatus::Blocked);
+        assert_eq!(domain_status(0, 0), ProbeStatus::Blocked);
+        assert_eq!(domain_status(2, 3), ProbeStatus::Degraded);
+        assert_eq!(domain_status(3, 3), ProbeStatus::Operational);
+    }
+
+    #[test]
+    fn test_ping_aggregate() {
+        let r = ping(
+            "a",
+            vec![
+                dom("x.com", 3, 3, Some(100)),
+                dom("y.com", 1, 3, Some(300)),
+                dom("z.com", 0, 2, None),
+            ],
+        );
+        assert_eq!(r.reachable, 2);
+        assert_eq!(r.total, 3);
+        assert_eq!(r.median_ms, Some(200));
+        // 4 of 8 samples answered.
+        assert!((r.loss_pct - 50.0).abs() < 0.01);
+        assert!(r.is_viable());
+    }
+
+    #[test]
+    fn test_ping_ranking_reachability_beats_latency() {
+        let fast_but_partial = ping(
+            "fast",
+            vec![dom("x.com", 3, 3, Some(50)), dom("y.com", 0, 2, None)],
+        );
+        let slow_but_full = ping(
+            "slow",
+            vec![dom("x.com", 3, 3, Some(400)), dom("y.com", 3, 3, Some(400))],
+        );
+        let mut v = vec![fast_but_partial, slow_but_full];
+        v.sort_by(compare_ping_results);
+        assert_eq!(v[0].strategy_id, "slow");
+    }
+
+    #[test]
+    fn test_ping_ranking_latency_breaks_ties() {
+        let a = ping(
+            "a",
+            vec![dom("x.com", 3, 3, Some(180)), dom("y.com", 3, 3, Some(220))],
+        );
+        let b = ping(
+            "b",
+            vec![dom("x.com", 3, 3, Some(90)), dom("y.com", 3, 3, Some(110))],
+        );
+        let mut v = vec![a, b];
+        v.sort_by(compare_ping_results);
+        assert_eq!(v[0].strategy_id, "b");
+    }
+
+    #[test]
+    fn test_ping_ranking_loss_before_latency() {
+        // Same reachability; "lossy" dropped a third of its samples.
+        let lossy = ping(
+            "lossy",
+            vec![dom("x.com", 2, 3, Some(60)), dom("y.com", 2, 3, Some(60))],
+        );
+        let clean = ping(
+            "clean",
+            vec![dom("x.com", 3, 3, Some(150)), dom("y.com", 3, 3, Some(150))],
+        );
+        let mut v = vec![lossy, clean];
+        v.sort_by(compare_ping_results);
+        assert_eq!(v[0].strategy_id, "clean");
+    }
+
+    #[test]
+    fn test_ping_ranking_failed_engine_last() {
+        let dead = StrategyPingResult::from_domains(
+            "dead".into(),
+            "dead".into(),
+            vec![dom("x.com", 3, 3, Some(10))],
+            false,
+            Some("Движок не перешёл в состояние Running".into()),
+        );
+        let alive = ping("alive", vec![dom("x.com", 1, 3, Some(900))]);
+        let failed = StrategyPingResult::failed("gone", "gone", "Стратегия не найдена");
+        let mut v = vec![dead, failed, alive];
+        v.sort_by(compare_ping_results);
+        assert_eq!(v[0].strategy_id, "alive");
+        assert!(!v[1].is_viable() && !v[2].is_viable());
+    }
+
+    #[test]
+    fn test_normalize_ping_domain() {
+        assert_eq!(
+            normalize_ping_domain("YouTube.com"),
+            Some("youtube.com".into())
+        );
+        assert_eq!(
+            normalize_ping_domain("  https://www.example.org/path?q=1 "),
+            Some("www.example.org".into())
+        );
+        assert_eq!(
+            normalize_ping_domain("example.org:8443"),
+            Some("example.org".into())
+        );
+        assert_eq!(
+            normalize_ping_domain("*.example.org"),
+            Some("example.org".into())
+        );
+        assert_eq!(
+            normalize_ping_domain(".example.org"),
+            Some("example.org".into())
+        );
+        assert_eq!(normalize_ping_domain("8.8.8.8"), Some("8.8.8.8".into()));
+        assert_eq!(normalize_ping_domain("# comment"), None);
+        assert_eq!(normalize_ping_domain(""), None);
+        assert_eq!(normalize_ping_domain("10.0.0.0/8"), None);
+        assert_eq!(normalize_ping_domain("2606:4700::1111"), None);
+        assert_eq!(normalize_ping_domain("localhost"), None);
+        assert_eq!(normalize_ping_domain("bad_host.com"), None);
+        assert_eq!(normalize_ping_domain("-bad.com"), None);
+    }
+
+    #[test]
+    fn test_normalize_ping_domains_dedupes_and_caps() {
+        let raw = [
+            "a.com",
+            "A.com",
+            "https://a.com/",
+            "b.com",
+            "c.com",
+            "d.com",
+        ];
+        assert_eq!(
+            normalize_ping_domains(raw, 3),
+            vec!["a.com", "b.com", "c.com"]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ping_domains_refuses_private_targets() {
+        // The M-6 gate runs before any request: loopback and private
+        // targets come back Blocked with zero samples sent.
+        let diag = DiagnosticsService::new();
+        let res = diag
+            .ping_domains(&["127.0.0.1".to_string(), "192.168.1.1".to_string()], 3)
+            .await;
+        assert_eq!(res.len(), 2);
+        for r in &res {
+            assert_eq!(r.status, ProbeStatus::Blocked);
+            assert_eq!(r.total_samples, 0);
+            assert!(!r.message.is_empty());
+        }
+        assert_eq!(res[0].domain, "127.0.0.1");
     }
 }

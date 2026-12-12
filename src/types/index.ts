@@ -57,6 +57,37 @@ export interface StrategyScreenResult {
   error: string | null;
 }
 
+/** Ping tune: one domain measured under one strategy over fresh
+ *  connections (TCP + TLS + first HTTP response). */
+export interface DomainPingResult {
+  domain: string;
+  status: ProbeStatus;
+  ok_samples: number;
+  total_samples: number;
+  median_ms: number | null;
+  min_ms: number | null;
+  message: string;
+}
+
+/** Ping tune: one strategy measured over the whole domain set. */
+export interface StrategyPingResult {
+  strategy_id: string;
+  strategy_name: string;
+  domains: DomainPingResult[];
+  reachable: number;
+  total: number;
+  loss_pct: number;
+  median_ms: number | null;
+  engine_running: boolean;
+  error: string | null;
+}
+
+/** Domain sets offered by the ping tune (get_ping_tune_domains). */
+export interface PingTuneDomains {
+  base: string[];
+  custom: string[];
+}
+
 export interface SupervisorStatus {
   state: SupervisorState;
   pid: number | null;

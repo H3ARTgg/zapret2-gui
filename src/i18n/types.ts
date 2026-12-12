@@ -283,6 +283,39 @@ export interface Translations {
     autoTuneApplyBest: string;
     autoTuneBusy: string;
   };
+  /** Ping tune: rank strategies by latency over base + custom domains. */
+  pingTune: {
+    btn: string;
+    running: string;
+    modalTitle: string;
+    desc: string;
+    domainsBase: string;
+    domainsCustom: string;
+    customEmpty: string;
+    openLists: string;
+    samplesLabel: string;
+    scopeLabel: string;
+    scopeMain: string;
+    scopeAll: string;
+    etaHint: string;
+    start: string;
+    cancel: string;
+    progress: string;
+    reachable: string;
+    median: string;
+    loss: string;
+    apply: string;
+    applyBest: string;
+    winner: string;
+    noWinner: string;
+    selectAtLeastOne: string;
+    loadDomainsError: string;
+    engineFailed: string;
+    showDomains: string;
+    hideDomains: string;
+    again: string;
+    close: string;
+  };
   classifier: {
     /** Diagnostics banner + card. */
     bannerTitle: string;

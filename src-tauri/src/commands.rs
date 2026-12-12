@@ -626,6 +626,98 @@ pub async fn probe_strategy_screen(
     })
 }
 
+/// Domain sets offered by the ping tune: the built-in base set and the
+/// user's own domains (list-general-user.txt, the list every strategy
+/// includes, so the engine really desyncs them).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PingTuneDomains {
+    pub base: Vec<String>,
+    pub custom: Vec<String>,
+}
+
+/// Placeholder line `ensure_user_lists_exist` seeds the user list with.
+const USER_LIST_PLACEHOLDER: &str = "domain.example.abc";
+
+#[tauri::command]
+pub async fn get_ping_tune_domains() -> Result<PingTuneDomains, String> {
+    use crate::engine::probes::{
+        normalize_ping_domains, PING_TUNE_BASE_DOMAINS, PING_TUNE_MAX_DOMAINS,
+    };
+    let base: Vec<String> = PING_TUNE_BASE_DOMAINS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    // A missing or unreadable user list just means "no custom domains".
+    let raw = crate::platform::lists::read_domains("list-general-user.txt").unwrap_or_default();
+    let custom = normalize_ping_domains(raw.iter().map(String::as_str), PING_TUNE_MAX_DOMAINS)
+        .into_iter()
+        .filter(|d| d != USER_LIST_PLACEHOLDER && !base.contains(d))
+        .collect();
+    Ok(PingTuneDomains { base, custom })
+}
+
+/// Ping tune: starts the engine on one strategy (same discipline as
+/// probe_strategy: wait for Running, settle, Running-at-both-ends
+/// check), then measures every domain over fresh connections. The
+/// engine is left running on this strategy; the frontend loop moves on
+/// or restores the original state, exactly like auto-tune.
+///
+/// Domains are normalized and capped here before the engine is touched,
+/// so an empty or junk list never costs an engine restart.
+#[tauri::command]
+pub async fn probe_strategy_ping(
+    strategy_id: String,
+    domains: Vec<String>,
+    samples: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<crate::engine::probes::StrategyPingResult, String> {
+    use crate::engine::probes::{
+        normalize_ping_domains, StrategyPingResult, PING_TUNE_DEFAULT_SAMPLES,
+        PING_TUNE_MAX_DOMAINS,
+    };
+
+    let strategy_name = match resolve_strategy_name(&strategy_id) {
+        Some(name) => name,
+        None => {
+            return Ok(StrategyPingResult::failed(
+                &strategy_id,
+                &strategy_id,
+                &format!("Стратегия {} не найдена", strategy_id),
+            ));
+        }
+    };
+
+    let domains = normalize_ping_domains(domains.iter().map(String::as_str), PING_TUNE_MAX_DOMAINS);
+    if domains.is_empty() {
+        return Ok(StrategyPingResult::failed(
+            &strategy_id,
+            &strategy_name,
+            "Не выбрано ни одного домена для замера",
+        ));
+    }
+
+    let backend = state.backend.read().clone();
+    let running = match start_engine_for_probe(&backend, &strategy_id).await {
+        Ok(running) => running,
+        Err(e) => return Ok(StrategyPingResult::failed(&strategy_id, &strategy_name, &e)),
+    };
+
+    let per_domain = state
+        .diagnostics
+        .ping_domains(&domains, samples.unwrap_or(PING_TUNE_DEFAULT_SAMPLES))
+        .await;
+
+    let (engine_running, error) = probe_engine_state(&backend, running).await;
+
+    Ok(StrategyPingResult::from_domains(
+        strategy_id,
+        strategy_name,
+        per_domain,
+        engine_running,
+        error,
+    ))
+}
+
 /// Resolves a strategy id to its display name, or None when the id is
 /// not installed. Shared by the full probe and the screen: probing an
 /// unknown id would silently fall back to flowseal-alt and measure the

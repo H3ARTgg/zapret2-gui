@@ -18,6 +18,7 @@ import {
   MessageCircle,
   Volume2,
   Send,
+  Gauge,
 } from "lucide-react";
 import {
   SupervisorStatus,
@@ -34,6 +35,7 @@ import { SpotlightCard } from "../SpotlightCard";
 import { TransportsSection } from "../TransportsSection";
 import { GoalPicker } from "../GoalPicker";
 import { useAutoTune } from "../AutoTuneModal";
+import { usePingTune } from "../PingTuneModal";
 import { AppSplitModal } from "../AppSplitModal";
 import { CustomConfigGateModal } from "../CustomConfigGateModal";
 import { NavTab } from "../Sidebar";
@@ -202,6 +204,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
       setDriverRepair(null);
     }, [status.last_engine_error]);
     const { isAutoTuning, startAutoTune, autoTuneModal } = useAutoTune({
+      onSelectAndStartStrategy: onStartStrategy,
+      onNavigateTab,
+      onError: setAutoTuneError,
+    });
+    const { isPingTuning, openPingTune, pingTuneModal } = usePingTune({
       onSelectAndStartStrategy: onStartStrategy,
       onNavigateTab,
       onError: setAutoTuneError,
@@ -587,7 +594,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               <button
                 type="button"
                 onClick={startAutoTune}
-                disabled={isAutoTuning || isTransitioning}
+                disabled={isAutoTuning || isPingTuning || isTransitioning}
                 className="flex items-center gap-1.5 rounded-control bg-[linear-gradient(135deg,#fde68a_0%,#fbbf24_30%,#f97316_70%,#e2342a_100%)] px-4 py-1.5 text-xs font-semibold text-amber-950 shadow-[0_4px_18px_rgba(249,115,22,0.35)] hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
               >
                 {isAutoTuning ? (
@@ -598,6 +605,20 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                 <span>
                   {isAutoTuning ? t.diagnostics.autoTuneRunning : t.dashboard.autoTuneBtn}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={openPingTune}
+                disabled={isAutoTuning || isTransitioning}
+                title={t.pingTune.modalTitle}
+                className="flex items-center gap-1.5 rounded-control px-3 py-1 text-xs font-medium text-ink3 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer disabled:opacity-50"
+              >
+                {isPingTuning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Gauge className="h-3.5 w-3.5" />
+                )}
+                <span>{isPingTuning ? t.pingTune.running : t.pingTune.btn}</span>
               </button>
               <button
                 type="button"
@@ -644,6 +665,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           </motion.div>
 
           {autoTuneModal}
+          {pingTuneModal}
           <AppSplitModal
             isOpen={isAppSplitOpen}
             onClose={() => {
