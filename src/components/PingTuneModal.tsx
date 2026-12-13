@@ -1,6 +1,18 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { Gauge, Zap, Loader2, X, ChevronDown, ChevronUp, RotateCcw, Lightbulb } from "lucide-react";
+import {
+  Gauge,
+  Zap,
+  Loader2,
+  X,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
+  Lightbulb,
+  History,
+  ArrowLeft,
+  Trash2,
+} from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { LuaStrategy, PingTuneDomains, StartStrategyOpts, StrategyPingResult } from "../types";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
@@ -19,13 +31,23 @@ import {
   restoreAfterProbeCycle,
 } from "../utils/probeCycle";
 import {
+  countArgs,
   createRng,
   GenCore,
   GeneratedStrategy,
+  GenLength,
   generateUnique,
   loadSeenSignatures,
   saveSeenSignatures,
 } from "../utils/strategyGenerator";
+import {
+  clearGeneratedHistory,
+  compareGenerated,
+  GeneratedHistoryEntry,
+  loadGeneratedHistory,
+  measurementOf,
+  upsertGenerated,
+} from "../utils/generatedHistory";
 
 /**
  * Ping tune: start the engine on each candidate strategy and time the
@@ -56,6 +78,14 @@ const CONCURRENCY = 6; // mirrors PING_TUNE_CONCURRENCY in probes.rs
 
 type Scope = "main" | "flowseal2" | "all";
 type Mode = "check" | "generate";
+/** What one probe cycle runs: the preset scope, newly invented
+ *  strategies, or stored invented ones measured again. */
+type Job =
+  | { kind: "check" }
+  | { kind: "generate" }
+  | { kind: "retest"; strategies: GeneratedStrategy[] };
+/** History rows rendered at once. */
+const MAX_RENDERED_HISTORY = 100;
 /** Generation count: a number, or Infinity for «until I stop». */
 type GenCount = number;
 
@@ -141,6 +171,11 @@ export function usePingTune({
   const [genCore, setGenCore] = useState<GenCore>("zapret2");
   const [genCount, setGenCount] = useState<GenCount>(10);
   const [genCustomCount, setGenCustomCount] = useState("50");
+  const [genLength, setGenLength] = useState<GenLength>("mixed");
+  // Setup sub-view: the settings, or the list of invented strategies.
+  const [view, setView] = useState<"setup" | "history">("setup");
+  const [history, setHistory] = useState<GeneratedHistoryEntry[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
   // Generated strategies of this run, by id: needed to save the one the
   // user enables (its arguments live only here until then).
   const generatedRef = useRef<Map<string, { strategy: GeneratedStrategy; args: string[] }>>(
@@ -190,6 +225,9 @@ export function usePingTune({
     setModalError(null);
     setResults(null);
     setExpanded(new Set());
+    setView("setup");
+    setConfirmClear(false);
+    setHistory(loadGeneratedHistory());
     setIsOpen(true);
     void loadDomains();
   }, [loadDomains]);
@@ -236,7 +274,7 @@ export function usePingTune({
     });
   }, []);
 
-  const handleStart = useCallback(async () => {
+  const runCycle = useCallback(async (job: Job) => {
     if (runningRef.current) return;
     if (chosenDomains.length === 0) {
       setModalError(tp.selectAtLeastOne);
@@ -271,9 +309,14 @@ export function usePingTune({
     }
 
     const domains = [...chosenDomains];
-    const generating = mode === "generate";
-    const list = generating ? [] : [...candidates];
-    const total = generating ? effectiveGenCount : list.length;
+    const generating = job.kind === "generate";
+    const list = job.kind === "check" ? [...candidates] : [];
+    const total =
+      job.kind === "generate"
+        ? effectiveGenCount
+        : job.kind === "retest"
+          ? job.strategies.length
+          : list.length;
     const rng = createRng((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
     const seen = generating ? loadSeenSignatures() : new Set<string>();
     const collected: StrategyPingResult[] = [];
@@ -291,10 +334,23 @@ export function usePingTune({
         // a pasted custom profile is expanded, and probes the arguments.
         let id: string;
         let probeArgs: Record<string, unknown>;
-        if (generating) {
-          const gen = generateUnique(genCore, rng, seen);
-          if (!gen) break;
-          saveSeenSignatures(seen);
+        let invented: GeneratedStrategy | null = null;
+        if (job.kind !== "check") {
+          let gen: GeneratedStrategy | null;
+          if (job.kind === "generate") {
+            gen = generateUnique(genCore, rng, seen, genLength);
+            if (!gen) {
+              setModalError(tp.genExhausted);
+              break;
+            }
+            saveSeenSignatures(seen);
+            // In the history from the moment it exists: a run stopped
+            // mid-probe still keeps what it invented.
+            setHistory(upsertGenerated(gen, null));
+          } else {
+            gen = job.strategies[i];
+          }
+          invented = gen;
           let args: string[];
           try {
             args = await invoke<string[]>("parse_args_string", { raw: gen.commandLine });
@@ -318,12 +374,13 @@ export function usePingTune({
           probeArgs = { strategyId: id, domains, samples };
           lastStartedId = id;
         }
-        setProgress({ index: i + 1, total, id, generating });
+        setProgress({ index: i + 1, total, id, generating: job.kind !== "check" });
         try {
           const res = await invoke<StrategyPingResult>("probe_strategy_ping", probeArgs);
           if (res == null || typeof res !== "object") {
             throw new Error("Проверка не вернула результат");
           }
+          if (invented) setHistory(upsertGenerated(invented, measurementOf(res)));
           collected.push(res);
           setResults([...collected]);
           // Without elevation (Windows) or a reachable svc (Linux) no
@@ -370,14 +427,35 @@ export function usePingTune({
     chosenDomains,
     candidates,
     samples,
-    mode,
     genCore,
+    genLength,
     effectiveGenCount,
     onSelectAndStartStrategy,
     onError,
     t,
     tp,
   ]);
+
+  const handleStart = useCallback(() => {
+    void runCycle(mode === "generate" ? { kind: "generate" } : { kind: "check" });
+  }, [runCycle, mode]);
+
+  const handleRetest = useCallback(
+    (strategy: GeneratedStrategy) => {
+      void runCycle({ kind: "retest", strategies: [strategy] });
+    },
+    [runCycle]
+  );
+
+  const handleClearHistory = useCallback(() => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    clearGeneratedHistory();
+    setHistory([]);
+    setConfirmClear(false);
+  }, [confirmClear]);
 
   const handleCancel = useCallback(() => {
     cancelRef.current = true;
@@ -398,39 +476,55 @@ export function usePingTune({
   );
   const winner = sorted.length > 0 && isViable(sorted[0]) ? sorted[0] : null;
 
+  /** Saves an invented strategy as a custom profile («Свои конфиги») so
+   *  it can be enabled by id like any other. Returns false on failure. */
+  const saveGenerated = useCallback(
+    async (
+      gen: GeneratedStrategy,
+      m: { median_ms: number | null; reachable: number; total: number } | null
+    ): Promise<boolean> => {
+      let args: string[];
+      try {
+        args =
+          generatedRef.current.get(gen.id)?.args ??
+          (await invoke<string[]>("parse_args_string", { raw: gen.commandLine }));
+      } catch (err) {
+        setModalError(`${tp.saveError}: ${formatErrorMessage(err)}`);
+        return false;
+      }
+      const measured =
+        m && m.median_ms !== null
+          ? ` Замер при подборе: ${m.median_ms} мс, ${m.reachable}/${m.total} доменов.`
+          : "";
+      const profile: LuaStrategy = {
+        id: gen.id,
+        name: gen.name,
+        filename: "",
+        path: "",
+        size_bytes: gen.commandLine.length,
+        description: `Придумана подбором по пингу (${gen.core}). ${gen.summary}.${measured}`,
+        engine: gen.engine,
+        category: "custom",
+        custom_args: args,
+      };
+      try {
+        const updated = await invoke<LuaStrategy[]>("save_custom_profile", { strategy: profile });
+        window.dispatchEvent(new CustomEvent(STRATEGIES_UPDATED_EVENT, { detail: updated }));
+      } catch (err) {
+        console.error("Generated strategy save error:", err);
+        setModalError(`${tp.saveError}: ${formatErrorMessage(err)}`);
+        return false;
+      }
+      return true;
+    },
+    [tp.saveError]
+  );
+
   const applyStrategy = useCallback(
     async (id: string) => {
       const res = (results ?? []).find((r) => r.strategy_id === id);
-      // A generated strategy exists only in this run: save it as a
-      // custom profile («Свои конфиги») first, then enable it by id
-      // like any other strategy.
       const generated = generatedRef.current.get(id);
-      if (generated) {
-        const { strategy: gen, args } = generated;
-        const measured =
-          res && res.median_ms !== null
-            ? ` Замер при подборе: ${res.median_ms} мс, ${res.reachable}/${res.total} доменов.`
-            : "";
-        const profile: LuaStrategy = {
-          id: gen.id,
-          name: gen.name,
-          filename: "",
-          path: "",
-          size_bytes: gen.commandLine.length,
-          description: `Придумана подбором по пингу (${gen.core}). ${gen.summary}.${measured}`,
-          engine: gen.engine,
-          category: "custom",
-          custom_args: args,
-        };
-        try {
-          const updated = await invoke<LuaStrategy[]>("save_custom_profile", { strategy: profile });
-          window.dispatchEvent(new CustomEvent(STRATEGIES_UPDATED_EVENT, { detail: updated }));
-        } catch (err) {
-          console.error("Generated strategy save error:", err);
-          setModalError(`${tp.saveError}: ${formatErrorMessage(err)}`);
-          return;
-        }
-      }
+      if (generated && !(await saveGenerated(generated.strategy, res ?? null))) return;
       onSelectAndStartStrategy?.(id, {
         source: "ping_tune",
         pingMs: res?.median_ms ?? null,
@@ -439,8 +533,24 @@ export function usePingTune({
       });
       setIsOpen(false);
     },
-    [onSelectAndStartStrategy, results, tp.saveError]
+    [onSelectAndStartStrategy, results, saveGenerated]
   );
+
+  const applyFromHistory = useCallback(
+    async (entry: GeneratedHistoryEntry) => {
+      if (!(await saveGenerated(entry.strategy, entry.last))) return;
+      onSelectAndStartStrategy?.(entry.strategy.id, {
+        source: "ping_tune",
+        pingMs: entry.last?.median_ms ?? null,
+        ok: entry.last?.reachable,
+        total: entry.last?.total,
+      });
+      setIsOpen(false);
+    },
+    [onSelectAndStartStrategy, saveGenerated]
+  );
+
+  const sortedHistory = useMemo(() => [...history].sort(compareGenerated), [history]);
 
   const toggleExpanded = useCallback((id: string) => {
     setExpanded((prev) => {
@@ -608,6 +718,135 @@ export function usePingTune({
     );
   };
 
+  const renderHistory = () => {
+    const shown = sortedHistory.slice(0, MAX_RENDERED_HISTORY);
+    const canProbe = chosenDomains.length > 0 && !isRunning;
+    return (
+      <div className="mt-3 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setView("setup")}
+            className="flex items-center gap-1 rounded-control px-2 py-1 text-xs font-medium text-ink3 hover:text-ink hover:bg-hovert cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{tp.historyBack}</span>
+          </button>
+          <span className="text-xs font-semibold text-ink">
+            {tp.historyTitle} ({history.length})
+          </span>
+          {history.length > 0 ? (
+            <button
+              type="button"
+              onClick={handleClearHistory}
+              onMouseLeave={() => setConfirmClear(false)}
+              title={tp.historyClearHint}
+              className={`flex items-center gap-1 rounded-control px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                confirmClear
+                  ? "border border-rose-500/50 bg-rose-500/15 text-rose-300"
+                  : "text-ink4 hover:text-ink hover:bg-hovert"
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{confirmClear ? tp.historyClearConfirm : tp.historyClear}</span>
+            </button>
+          ) : (
+            <span />
+          )}
+        </div>
+
+        {history.length === 0 ? (
+          <p className="py-4 text-xs text-ink4 leading-relaxed">{tp.historyEmpty}</p>
+        ) : (
+          <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+            {shown.map((entry) => {
+              const st = entry.strategy;
+              const m = entry.last;
+              const good = m != null && m.engine_running && m.error == null && m.reachable > 0;
+              const args = st.argCount ?? countArgs(st.commandLine);
+              return (
+                <div
+                  key={st.id}
+                  className={`rounded-panel border p-3 text-xs ${
+                    good ? "border-raise bg-cardin/40" : "border-raise bg-cardin/40 opacity-75"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-ink" title={st.name}>
+                      {st.name}
+                    </span>
+                    {m?.median_ms != null && (
+                      <span className="shrink-0 font-mono text-[11px] text-accent">{m.median_ms} ms</span>
+                    )}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-ink4">
+                    <span className="rounded-chip border border-line px-1.5 py-0.5 font-mono text-[10px]">
+                      {st.core === "zapret2" ? "zapret 2" : "zapret 1"}
+                    </span>
+                    {st.short && (
+                      <span className="rounded-chip border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        {tp.shortBadge}
+                      </span>
+                    )}
+                    <span className="font-mono">{fill(tp.argsCount, { n: args })}</span>
+                    <span>·</span>
+                    {m == null ? (
+                      <span>{tp.notTested}</span>
+                    ) : m.error ? (
+                      <span className="text-rose-400">{tp.engineFailed}</span>
+                    ) : (
+                      <span>
+                        {tp.reachable}: <span className="font-mono text-ink2">{m.reachable}/{m.total}</span>
+                        {" · "}
+                        {tp.loss}: <span className="font-mono text-ink2">{Math.round(m.loss_pct)}%</span>
+                      </span>
+                    )}
+                    {m != null && (
+                      <span>
+                        · {fill(tp.testedAt, { date: new Date(m.at).toLocaleString() })}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-ink3">{st.summary}</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!canProbe}
+                      onClick={() => handleRetest(st)}
+                      className="flex items-center gap-1 rounded-control border border-line px-2.5 py-1 text-[11px] font-semibold text-ink3 hover:text-ink hover:bg-hovert cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{tp.retest}</span>
+                    </button>
+                    {onSelectAndStartStrategy && (
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => void applyFromHistory(entry)}
+                        className="flex items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors disabled:opacity-40"
+                      >
+                        <Zap className="h-3 w-3" />
+                        <span>{tp.apply}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {sortedHistory.length > MAX_RENDERED_HISTORY && (
+              <p className="text-[11px] text-ink4">
+                {fill(tp.shownTop, { n: MAX_RENDERED_HISTORY, total: sortedHistory.length })}
+              </p>
+            )}
+          </div>
+        )}
+        {history.length > 0 && chosenDomains.length === 0 && (
+          <p className="text-[11px] text-ink4">{tp.selectAtLeastOne}</p>
+        )}
+      </div>
+    );
+  };
+
   const pingTuneModal =
     isOpen &&
     createPortal(
@@ -629,7 +868,9 @@ export function usePingTune({
 
           {modalError && <p className="mt-3 text-[11px] text-rose-400">{modalError}</p>}
 
-          {showSetup && (
+          {showSetup && view === "history" && renderHistory()}
+
+          {showSetup && view === "setup" && (
             <div className="mt-3 space-y-3">
               <div className="grid grid-cols-2 gap-1 rounded-control border border-line bg-cardin/60 p-1">
                 {(["check", "generate"] as const).map((m) => (
@@ -753,6 +994,43 @@ export function usePingTune({
                     )}
                   </div>
                 </div>
+              )}
+
+              {mode === "generate" && (
+                <div>
+                  <span className="text-[11px] text-ink4">{tp.lengthLabel}</span>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {(["mixed", "short"] as const).map((len) => (
+                      <button
+                        key={len}
+                        type="button"
+                        onClick={() => setGenLength(len)}
+                        className={`rounded-chip border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          genLength === len
+                            ? "border-accent-line bg-accent-wash text-accent-soft"
+                            : "border-line text-ink4 hover:text-ink2"
+                        }`}
+                      >
+                        {len === "mixed" ? tp.lengthMixed : tp.lengthShort}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {mode === "generate" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistory(loadGeneratedHistory());
+                    setConfirmClear(false);
+                    setView("history");
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-control border border-line px-3 py-1.5 text-xs font-medium text-ink3 hover:text-ink hover:bg-hovert cursor-pointer transition-colors"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  <span>{fill(tp.historyBtn, { n: history.length })}</span>
+                </button>
               )}
 
               <div className="flex items-center justify-between gap-3">

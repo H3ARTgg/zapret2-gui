@@ -13,6 +13,13 @@
  * itself: no empty leading profile (see merge_leading_empty_profile in
  * supervisor.rs for why that matters).
  *
+ * Short strategies: a fewer-argument variant of both cores — one chain
+ * link (or a fake with 1-3 repeats), no overlap, and a compact layout
+ * where YouTube and the general lists share one TCP section (no separate
+ * Discord media section). Fewer packets per handshake usually means a
+ * lower ping; whether the DPI still lets it through is what the probe
+ * finds out. «mixed» draws ~40% short ones, «short» only short ones.
+ *
  * Payload files are named relative to the engine bin directory, like the
  * built-in presets; list paths go through %LISTS%, which parse_args_string
  * expands to the real lists directory.
@@ -21,6 +28,8 @@
  */
 
 export type GenCore = "zapret1" | "zapret2";
+/** Which lengths to draw: a mix, or only short strategies. */
+export type GenLength = "mixed" | "short";
 
 export interface GeneratedStrategy {
   /** Stable id derived from the signature (gen1-/gen2- + hash). */
@@ -35,7 +44,13 @@ export interface GeneratedStrategy {
   commandLine: string;
   /** Hash of the command line: the uniqueness key. */
   signature: string;
+  /** Short variant (compact layout, minimal chains). */
+  short: boolean;
+  /** Number of engine arguments: the length shown to the user. */
+  argCount: number;
 }
+
+type GeneratedBody = Omit<GeneratedStrategy, "id" | "name" | "signature" | "argCount">;
 
 export type Rng = () => number;
 
@@ -240,24 +255,105 @@ function z2Chain(rng: Rng): Z2Chain {
   return chain;
 }
 
+/** Minimal chains: one link, or a fake with few repeats before a bare
+ *  split. Same vocabulary as z2Chain, nothing optional added. */
+function z2ShortChain(rng: Rng): Z2Chain {
+  const chain: Z2Chain = { instances: [], blobs: new Set(), words: [] };
+  const recipe = pick(rng, ["split", "split", "disorder", "fake", "fake+split", "hostfakesplit"] as const);
+  const fake = () => {
+    const blob = pick(rng, Z2_FAKE_BLOBS);
+    const parts = [`fake:blob=${blob}`];
+    if (blob === "fake_default_tls") parts.push(`tls_mod=${pick(rng, Z2_TLS_MODS)}`);
+    parts.push(pick(rng, ["tcp_ts=-600000", "badsum", "tcp_md5"]), `repeats=${pick(rng, ["1", "2", "3"])}`);
+    chain.instances.push(parts.join(":"));
+    chain.blobs.add(blob);
+    chain.words.push("фейк");
+  };
+  switch (recipe) {
+    case "split":
+      chain.instances.push(`multisplit:pos=${pick(rng, ["1", "2", "midsld", "sniext+1"])}`);
+      chain.words.push("разрезание");
+      break;
+    case "disorder":
+      chain.instances.push(`multidisorder:pos=${pick(rng, ["1,midsld", "2", "midsld"])}`);
+      chain.words.push("беспорядок пакетов");
+      break;
+    case "fake":
+      fake();
+      break;
+    case "fake+split":
+      fake();
+      chain.instances.push(`multisplit:pos=${pick(rng, ["1", "2", "midsld"])}`);
+      chain.words.push("разрезание");
+      break;
+    case "hostfakesplit":
+      chain.instances.push(`hostfakesplit:host=${pick(rng, Z2_HOSTS)}:tcp_ts=-600000`);
+      chain.words.push("хост-фейк");
+      break;
+  }
+  return chain;
+}
+
+function z2BlobArgs(blobs: Set<string>): string[] {
+  const out: string[] = [];
+  for (const b of [...blobs].sort()) {
+    if (Z2_BLOB_FILES[b]) out.push(`--blob=${b}:@${Z2_BLOB_FILES[b]}`);
+    else if (Z2_INLINE_BLOBS[b]) out.push(`--blob=${b}:${Z2_INLINE_BLOBS[b]}`);
+    // fake_default_tls is built into the engine: nothing to register.
+  }
+  return out;
+}
+
+/** Compact zapret2 layout: one TCP section for YouTube + the general
+ *  lists, QUIC, Discord voice. */
+function generateZapret2Short(rng: Rng): GeneratedBody {
+  const chain = z2ShortChain(rng);
+  const quicBlob = pick(rng, Z2_QUIC_BLOBS);
+  const args = [
+    "--wf-tcp-out=80,443",
+    "--wf-udp-out=443,19294-19344,50000-50100",
+    "--lua-init=@zapret-lib.lua",
+    "--lua-init=@zapret-antidpi.lua",
+    ...z2BlobArgs(new Set([quicBlob, "ACTIVE_DISCORD", ...chain.blobs])),
+    "--name=gen_tcp",
+    "--filter-tcp=80,443",
+    L("list-google.txt"),
+    ...GENERAL_LISTS.slice(0, 4),
+    "--payload=tls_client_hello,http_req",
+    ...z2Desync(chain, false),
+    "--new=gen_quic",
+    "--filter-udp=443",
+    L("list-google.txt"),
+    ...GENERAL_LISTS.slice(0, 4),
+    "--payload=quic_initial",
+    `--lua-desync=fake:blob=${quicBlob}:repeats=${pick(rng, ["2", "4", "6"])}`,
+    "--new=gen_discord_voice",
+    "--filter-udp=19294-19344,50000-50100",
+    "--filter-l7=discord,stun",
+    "--payload=discord_ip_discovery,stun",
+    "--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6",
+  ];
+  return {
+    summary: `Короткая: ${chain.words.join(" + ")} для YouTube и сайтов одной секцией`,
+    engine: "winws2",
+    core: "zapret2",
+    short: true,
+    commandLine: args.join(" "),
+  };
+}
+
 function z2Desync(chain: Z2Chain, ipIdZero: boolean): string[] {
   return chain.instances.map((i) => `--lua-desync=${i}${ipIdZero ? ":ip_id=zero" : ""}`);
 }
 
-function generateZapret2(rng: Rng): Omit<GeneratedStrategy, "id" | "name" | "signature"> {
+function generateZapret2(rng: Rng): GeneratedBody {
   const yt = z2Chain(rng);
   const gen = z2Chain(rng);
   const ytIpId = chance(rng, 0.6);
   const quicBlob = pick(rng, Z2_QUIC_BLOBS);
   const quicRepeats = pick(rng, ["4", "6", "8", "11"]);
 
-  const blobs = new Set<string>([quicBlob, "ACTIVE_DISCORD", ...yt.blobs, ...gen.blobs]);
-  const blobArgs: string[] = [];
-  for (const b of [...blobs].sort()) {
-    if (Z2_BLOB_FILES[b]) blobArgs.push(`--blob=${b}:@${Z2_BLOB_FILES[b]}`);
-    else if (Z2_INLINE_BLOBS[b]) blobArgs.push(`--blob=${b}:${Z2_INLINE_BLOBS[b]}`);
-    // fake_default_tls is built into the engine: nothing to register.
-  }
+  const blobArgs = z2BlobArgs(new Set<string>([quicBlob, "ACTIVE_DISCORD", ...yt.blobs, ...gen.blobs]));
 
   const args = [
     "--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
@@ -295,6 +391,7 @@ function generateZapret2(rng: Rng): Omit<GeneratedStrategy, "id" | "name" | "sig
     summary: `YouTube: ${yt.words.join(" + ")}; остальные сайты: ${gen.words.join(" + ")}`,
     engine: "winws2",
     core: "zapret2",
+    short: false,
     commandLine: args.join(" "),
   };
 }
@@ -393,7 +490,66 @@ function z1Chain(rng: Rng, http: boolean): Z1Chain {
   return { args, words };
 }
 
-function generateZapret1(rng: Rng): Omit<GeneratedStrategy, "id" | "name" | "signature"> {
+/** Minimal zapret1 chain: one mode, no overlap, 1-3 fake repeats. */
+function z1ShortChain(rng: Rng): Z1Chain {
+  const mode = pick(rng, ["multisplit", "multisplit", "multidisorder", "fake", "fake,multisplit", "hostfakesplit"] as const);
+  const args = [`--dpi-desync=${mode}`];
+  const words: string[] = [];
+  if (mode.includes("multisplit") || mode.includes("multidisorder")) {
+    args.push(`--dpi-desync-split-pos=${pick(rng, ["1", "2", "midsld", "1,midsld"])}`);
+  }
+  if (mode.includes("hostfakesplit")) {
+    args.push(`--dpi-desync-hostfakesplit-mod=${pick(rng, Z1_HOSTFAKE_MODS)}`);
+  }
+  if (mode.startsWith("fake") || mode === "hostfakesplit") {
+    args.push(`--dpi-desync-fooling=${pick(rng, ["ts", "md5sig", "badsum"])}`);
+    args.push(`--dpi-desync-repeats=${pick(rng, ["1", "2", "3"])}`);
+  }
+  if (mode.startsWith("fake")) {
+    args.push(`--dpi-desync-fake-tls=${pick(rng, Z1_FAKE_TLS)}`);
+    words.push("фейк");
+  }
+  if (mode.includes("multisplit")) words.push("разрезание");
+  if (mode.includes("multidisorder")) words.push("беспорядок пакетов");
+  if (mode.includes("hostfakesplit")) words.push("хост-фейк");
+  return { args, words };
+}
+
+/** Compact zapret1 layout: one TCP section for YouTube + the general
+ *  lists, QUIC, Discord voice. */
+function generateZapret1Short(rng: Rng): GeneratedBody {
+  const chain = z1ShortChain(rng);
+  const lists = [L("list-google.txt"), ...GENERAL_LISTS.slice(0, 4)];
+  const args = [
+    "--wf-tcp=80,443",
+    "--wf-udp=443,19294-19344,50000-50100",
+    "--filter-tcp=80,443",
+    ...lists,
+    ...chain.args,
+    "--new",
+    "--filter-udp=443",
+    ...lists,
+    "--dpi-desync=fake",
+    `--dpi-desync-repeats=${pick(rng, ["2", "4", "6"])}`,
+    "--dpi-desync-fake-quic=quic_initial_www_google_com.bin",
+    "--new",
+    "--filter-udp=19294-19344,50000-50100",
+    "--filter-l7=discord,stun",
+    "--dpi-desync=fake",
+    "--dpi-desync-fake-discord=ACTIVE_DISCORD_UDP.bin",
+    "--dpi-desync-fake-stun=ACTIVE_DISCORD_UDP.bin",
+    "--dpi-desync-repeats=6",
+  ];
+  return {
+    summary: `Короткая: ${chain.words.join(" + ")} для YouTube и сайтов одной секцией`,
+    engine: "winws",
+    core: "zapret1",
+    short: true,
+    commandLine: args.join(" "),
+  };
+}
+
+function generateZapret1(rng: Rng): GeneratedBody {
   const yt = z1Chain(rng, false);
   const gen = z1Chain(rng, true);
   const quicRepeats = pick(rng, ["6", "8", "11"]);
@@ -430,21 +586,45 @@ function generateZapret1(rng: Rng): Omit<GeneratedStrategy, "id" | "name" | "sig
     summary: `YouTube: ${yt.words.join(" + ")}; остальные сайты: ${gen.words.join(" + ")}`,
     engine: "winws",
     core: "zapret1",
+    short: false,
     commandLine: args.join(" "),
   };
 }
 
 /* ------------------------------------------------------------------ */
 
-export function generateStrategy(core: GenCore, rng: Rng): GeneratedStrategy {
-  const body = core === "zapret2" ? generateZapret2(rng) : generateZapret1(rng);
+/** Share of short strategies in «mixed» mode. */
+const SHORT_SHARE = 0.4;
+
+/** Engine argument count of a generated command line. Generated lines
+ *  never put spaces inside an argument (list paths are %LISTS%
+ *  placeholders until parse_args_string expands them). */
+export function countArgs(commandLine: string): number {
+  return commandLine.split(" ").filter(Boolean).length;
+}
+
+export function generateStrategy(
+  core: GenCore,
+  rng: Rng,
+  length: GenLength = "mixed"
+): GeneratedStrategy {
+  const short = length === "short" || chance(rng, SHORT_SHARE);
+  const body =
+    core === "zapret2"
+      ? short
+        ? generateZapret2Short(rng)
+        : generateZapret2(rng)
+      : short
+        ? generateZapret1Short(rng)
+        : generateZapret1(rng);
   const signature = hashString(`${core}|${body.commandLine}`);
   const prefix = core === "zapret2" ? "gen2" : "gen1";
   return {
     ...body,
     id: `${prefix}-${signature}`,
-    name: `Придуманная ${core} #${signature.slice(0, 6)}`,
+    name: `Придуманная ${core} #${signature.slice(0, 6)}${short ? " · короткая" : ""}`,
     signature,
+    argCount: countArgs(body.commandLine),
   };
 }
 
@@ -457,10 +637,11 @@ export function generateUnique(
   core: GenCore,
   rng: Rng,
   seen: Set<string>,
+  length: GenLength = "mixed",
   maxAttempts = 500
 ): GeneratedStrategy | null {
   for (let i = 0; i < maxAttempts; i++) {
-    const s = generateStrategy(core, rng);
+    const s = generateStrategy(core, rng, length);
     if (!seen.has(s.signature)) {
       seen.add(s.signature);
       return s;
