@@ -286,6 +286,37 @@ export interface Translations {
     autoTuneApplyBest: string;
     autoTuneBusy: string;
   };
+  /** Sharing strategies: share code, import, router export. */
+  share: {
+    btn: string;
+    title: string;
+    tabCode: string;
+    tabCmd: string;
+    tabRouter: string;
+    codeHint: string;
+    cmdHint: string;
+    copy: string;
+    copied: string;
+    loading: string;
+    routerHint: string;
+    routerFiles: string;
+    routerSave: string;
+    routerSaved: string;
+    routerSteps: string;
+    routerIp: string;
+    routerSnippet: string;
+    importBtn: string;
+    importTitle: string;
+    importPlaceholder: string;
+    importCheck: string;
+    importSafety: string;
+    importAdd: string;
+    importAddStart: string;
+    importAdded: string;
+    importArgs: string;
+    engineZ1: string;
+    engineZ2: string;
+  };
   /** Strategy history (dashboard «История» modal). */
   strategyHistory: {
     btn: string;

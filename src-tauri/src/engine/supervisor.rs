@@ -2716,10 +2716,10 @@ impl Supervisor {
             if !args.is_empty() {
                 args
             } else {
-                self.resolve_strategy_args(binaries, strategy_id)?
+                Self::resolve_strategy_args(binaries, strategy_id)?
             }
         } else {
-            self.resolve_strategy_args(binaries, strategy_id)?
+            Self::resolve_strategy_args(binaries, strategy_id)?
         };
 
         // Game-filter variables in caller-supplied arguments (issue #6):
@@ -2805,6 +2805,32 @@ impl Supervisor {
         }
 
         Ok(final_args)
+    }
+
+    /// The engine arguments a preset would launch with, without
+    /// launching it: the same resolution and normalization as
+    /// build_arguments, minus its side effects (no auto-hostlist
+    /// cleanup, no --debug default, no QUIC kill switch). Used to share
+    /// a strategy and to export it for a router.
+    pub fn preview_strategy_args(
+        binaries: &ZapretBinaries,
+        strategy_id: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut args =
+            Self::resolve_strategy_args(binaries, Some(strategy_id)).map_err(|e| e.to_string())?;
+        if args.iter().any(|a| a.contains("%GameFilter")) {
+            let settings = crate::platform::settings::load_settings();
+            for arg in args.iter_mut() {
+                *arg = crate::platform::expand_game_filter_vars(
+                    arg,
+                    &settings.game_filter_tcp,
+                    &settings.game_filter_udp,
+                );
+            }
+        }
+        let mut args = Self::normalize_desync_blob_args(&args, &binaries.bin_dir);
+        Self::merge_leading_empty_profile(&mut args);
+        Ok(args)
     }
 
     /// Options that belong to a desync profile (as opposed to engine-wide
@@ -2960,7 +2986,6 @@ impl Supervisor {
 
     /// Resolves preset or custom strategy command-line arguments.
     fn resolve_strategy_args(
-        &self,
         binaries: &ZapretBinaries,
         strategy_id: Option<&str>,
     ) -> Result<Vec<String>, ProcessError> {

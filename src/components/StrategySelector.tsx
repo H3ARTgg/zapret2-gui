@@ -16,6 +16,8 @@ import {
   Layers,
   Cpu,
   Wrench,
+  Share2,
+  ClipboardPaste,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { handleSpotlightMove } from "./SpotlightCard";
@@ -23,6 +25,8 @@ import { CustomProfileModal } from "./CustomProfileModal";
 import { CustomConfigGateModal } from "./CustomConfigGateModal";
 import { ConfigGuideModal } from "./ConfigGuideModal";
 import { GoalPicker } from "./GoalPicker";
+import { ShareStrategyModal } from "./ShareStrategyModal";
+import { ImportStrategyModal } from "./ImportStrategyModal";
 
 interface StrategySelectorProps {
   strategies: LuaStrategy[];
@@ -80,6 +84,8 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
     const [isCustomGateOpen, setIsCustomGateOpen] = useState(false);
     const [editingStrategy, setEditingStrategy] = useState<LuaStrategy | null>(null);
+    const [shareStrategyId, setShareStrategyId] = useState<string | null>(null);
+    const [isImportOpen, setIsImportOpen] = useState(false);
 
     const getFriendlyDescription = (strat: LuaStrategy) => {
       if (strat.id === "antidpi" || strat.filename.includes("antidpi")) {
@@ -459,6 +465,15 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
             <Layers className="h-3.5 w-3.5 text-ink4" />
             <span>{t.strategies.tabAll}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setIsImportOpen(true)}
+            title={t.share.importTitle}
+            className="ml-auto flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium text-ink4 hover:text-ink2 hover:bg-raise border border-line transition-all cursor-pointer shrink-0"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5 text-accent" />
+            <span>{t.share.importBtn}</span>
+          </button>
         </div>
 
         {/* Strategies Cards Grid */}
@@ -597,6 +612,17 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                   <div className="mt-3 pt-3 border-t t-divider flex items-center justify-between gap-2">
                     {/* Left: Custom Actions or Strategy ID Badge */}
                     <div className="flex items-center gap-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShareStrategyId(strat.id);
+                        }}
+                        className="p-1.5 rounded-control text-ink4 hover:text-accent hover:bg-raise transition-colors cursor-pointer"
+                        title={t.share.title}
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                      </button>
                       {isCustom ? (
                         <div className="flex items-center gap-1">
                           <button
@@ -727,6 +753,18 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
         <ConfigGuideModal
           isOpen={isGuideOpen}
           onClose={() => setIsGuideOpen(false)}
+        />
+
+        <ShareStrategyModal
+          open={shareStrategyId !== null}
+          strategyId={shareStrategyId}
+          onClose={() => setShareStrategyId(null)}
+        />
+
+        <ImportStrategyModal
+          open={isImportOpen}
+          onClose={() => setIsImportOpen(false)}
+          onStart={disabled ? undefined : onStartStrategy}
         />
       </div>
       </div>

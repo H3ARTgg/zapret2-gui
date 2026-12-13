@@ -93,6 +93,35 @@ export interface StrategyHistoryItem {
   available: boolean;
 }
 
+/** export_strategy_share: a strategy ready to share. */
+export interface StrategyShareExport {
+  name: string;
+  engine: "winws" | "winws2";
+  code: string;
+  command_line: string;
+  arg_count: number;
+}
+
+/** decode_strategy_share: a validated share code. */
+export interface SharedStrategyPreview {
+  id: string;
+  name: string;
+  engine: "winws" | "winws2";
+  description: string;
+  args: string[];
+  arg_count: number;
+}
+
+/** export_strategy_router: zapret2 (OpenWrt) configuration. */
+export interface RouterExport {
+  nfqws2_opt: string;
+  ports_tcp: string;
+  ports_udp: string;
+  snippet: string;
+  files: { kind: string; name: string }[];
+  warnings: string[];
+}
+
 /** Ping tune: one domain measured under one strategy over fresh
  *  connections (TCP + TLS + first HTTP response). */
 export interface DomainPingResult {

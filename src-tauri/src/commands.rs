@@ -2157,3 +2157,228 @@ mod tests {
 
 
 
+
+/* ------------------------------------------------------------------ */
+/* Sharing strategies (share code, router export)                      */
+/* ------------------------------------------------------------------ */
+
+/// A strategy ready to share: the code, the readable command line.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StrategyShareExport {
+    pub name: String,
+    pub engine: String,
+    pub code: String,
+    pub command_line: String,
+    pub arg_count: usize,
+}
+
+/// A decoded share code, ready to save as a custom profile.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SharedStrategyPreview {
+    /// Stable id derived from the content: importing the same code twice
+    /// updates one profile instead of piling up copies.
+    pub id: String,
+    pub name: String,
+    pub engine: String,
+    pub description: String,
+    /// Arguments expanded for this machine.
+    pub args: Vec<String>,
+    pub arg_count: usize,
+}
+
+fn share_dirs() -> Result<(ZapretBinaries, std::path::PathBuf), String> {
+    let binaries = resolve_binaries().map_err(|e| e.to_string())?;
+    let lists_dir = binaries
+        .lists_dir
+        .clone()
+        .unwrap_or_else(|| binaries.bin_dir.join("../lists"));
+    Ok((binaries, lists_dir))
+}
+
+/// The strategy's engine arguments in machine-independent form, plus its
+/// metadata. Fails with a readable message when the strategy references
+/// files a share code cannot carry.
+fn portable_strategy(strategy_id: &str) -> Result<(LuaStrategy, Vec<String>), String> {
+    use crate::engine::share::{portable_args, validate_shared_args};
+    let strategy = discover_strategies()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|s| s.id == strategy_id)
+        .ok_or_else(|| format!("Стратегия {} не найдена", strategy_id))?;
+    let (binaries, lists_dir) = share_dirs()?;
+    let args =
+        crate::engine::supervisor::Supervisor::preview_strategy_args(&binaries, strategy_id)?;
+    let bin_lists = binaries.bin_dir.join("lists");
+    let portable = portable_args(&args, &binaries.bin_dir, &[&bin_lists, &lists_dir]);
+    validate_shared_args(&portable).map_err(|e| {
+        format!(
+            "Этой стратегией нельзя поделиться: {}. Обычно так бывает, если своя стратегия ссылается на файлы вне папки программы.",
+            e
+        )
+    })?;
+    Ok((strategy, portable))
+}
+
+#[tauri::command]
+pub async fn export_strategy_share(strategy_id: String) -> Result<StrategyShareExport, String> {
+    use crate::engine::share::{command_line, encode_share, SharePayload};
+    let (strategy, args) = portable_strategy(&strategy_id)?;
+    let engine = if strategy.engine == "winws" {
+        "winws"
+    } else {
+        "winws2"
+    }
+    .to_string();
+    let payload = SharePayload {
+        v: 1,
+        name: strategy.name.clone(),
+        engine: engine.clone(),
+        description: strategy.description.chars().take(1000).collect(),
+        args: args.clone(),
+    };
+    Ok(StrategyShareExport {
+        name: strategy.name,
+        engine,
+        code: encode_share(&payload)?,
+        command_line: command_line(&args),
+        arg_count: args.len(),
+    })
+}
+
+#[tauri::command]
+pub async fn decode_strategy_share(code: String) -> Result<SharedStrategyPreview, String> {
+    use crate::engine::share::{decode_share, expand_shared_args};
+    use sha2::{Digest, Sha256};
+    let payload = decode_share(&code)?;
+    let (binaries, lists_dir) = share_dirs()?;
+    let mut hasher = Sha256::new();
+    hasher.update(payload.engine.as_bytes());
+    for a in &payload.args {
+        hasher.update([0u8]);
+        hasher.update(a.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let id = format!(
+        "shared-{}",
+        digest[..6]
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<String>()
+    );
+    let args = expand_shared_args(&payload.args, &binaries.bin_dir, &lists_dir);
+    Ok(SharedStrategyPreview {
+        id,
+        name: payload.name,
+        engine: payload.engine,
+        description: payload.description,
+        arg_count: args.len(),
+        args,
+    })
+}
+
+#[tauri::command]
+pub async fn export_strategy_router(
+    strategy_id: String,
+) -> Result<crate::engine::share::RouterExport, String> {
+    let (strategy, args) = portable_strategy(&strategy_id)?;
+    if strategy.engine == "winws" {
+        return Err(
+            "Это стратегия для ядра zapret 1 (winws). На роутере с zapret2 нужна стратегия zapret 2 (winws2, Lua).".into(),
+        );
+    }
+    crate::engine::share::router_export(&args)
+}
+
+/// Writes the router bundle into `<dir>/zapret2-router-<id>/`: the
+/// config lines, apply.sh, README.txt and every file the strategy needs
+/// (blobs, extra Lua, lists). Returns the bundle folder path.
+#[tauri::command]
+pub async fn save_strategy_router_bundle(
+    strategy_id: String,
+    dir: String,
+) -> Result<String, String> {
+    use crate::engine::share::{router_apply_script, router_export, ROUTER_DIR};
+    let (strategy, args) = portable_strategy(&strategy_id)?;
+    if strategy.engine == "winws" {
+        return Err("Стратегия для ядра zapret 1: для роутера с zapret2 не подходит.".into());
+    }
+    let export = router_export(&args)?;
+    let (binaries, lists_dir) = share_dirs()?;
+
+    let slug: String = strategy_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect();
+    let folder = format!("zapret2-router-{}", slug);
+    let root = std::path::PathBuf::from(&dir).join(&folder);
+    if !std::path::Path::new(&dir).is_dir() {
+        return Err("Выбранная папка не найдена".into());
+    }
+    for sub in ["files", "lua", "lists"] {
+        std::fs::create_dir_all(root.join(sub))
+            .map_err(|e| format!("Не удалось создать папку: {}", e))?;
+    }
+
+    let bin_lists = binaries.bin_dir.join("lists");
+    for f in &export.files {
+        let dest = root.join(&f.kind).join(&f.name);
+        let src = match f.kind.as_str() {
+            "lists" => {
+                let b = bin_lists.join(&f.name);
+                if b.is_file() {
+                    b
+                } else {
+                    lists_dir.join(&f.name)
+                }
+            }
+            _ => binaries.bin_dir.join(&f.name),
+        };
+        if src.is_file() {
+            std::fs::copy(&src, &dest)
+                .map_err(|e| format!("Не удалось скопировать {}: {}", f.name, e))?;
+        } else if f.kind == "lists" {
+            // A user list that was never created: ship it empty.
+            std::fs::write(&dest, b"").map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!("Файл {} не найден в папке программы", f.name));
+        }
+    }
+
+    // Unix line endings: these files run on the router.
+    std::fs::write(root.join("config.snippet"), export.snippet.as_bytes())
+        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("apply.sh"),
+        router_apply_script(&strategy.name).as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    let readme = format!(
+        "Стратегия «{name}» для zapret2 на роутере (OpenWrt)\n\
+         ===================================================\n\n\
+         Что здесь:\n\
+         - config.snippet — строки для /opt/zapret2/config (NFQWS2_OPT и порты);\n\
+         - apply.sh — копирует файлы в {dest} и вписывает строки в конфиг;\n\
+         - files/, lua/, lists/ — блобы, Lua-скрипты и списки доменов стратегии.\n\n\
+         Как применить (zapret2 уже установлен на роутере, адрес роутера 192.168.1.1):\n\
+         1. На компьютере, в папке, где лежит эта папка:\n\
+            scp -O -r {folder} root@192.168.1.1:/tmp/\n\
+         2. Затем:\n\
+            ssh root@192.168.1.1 \"sh /tmp/{folder}/apply.sh\"\n\n\
+         apply.sh сохраняет старый конфиг в /opt/zapret2/config.bak-zapret2gui.\n\
+         Вернуть: cp /opt/zapret2/config.bak-zapret2gui /opt/zapret2/config && /etc/init.d/zapret2 restart\n\n\
+         Списки доменов копируются на момент экспорта. Изменили списки в программе —\n\
+         экспортируйте и примените стратегию заново.\n",
+        name = strategy.name,
+        dest = ROUTER_DIR,
+        folder = folder
+    );
+    std::fs::write(root.join("README.txt"), readme.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(root.to_string_lossy().to_string())
+}

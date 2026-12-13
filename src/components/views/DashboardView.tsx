@@ -20,6 +20,7 @@ import {
   Send,
   Gauge,
   History,
+  Share2,
 } from "lucide-react";
 import {
   SupervisorStatus,
@@ -39,6 +40,7 @@ import { GoalPicker } from "../GoalPicker";
 import { useAutoTune } from "../AutoTuneModal";
 import { usePingTune } from "../PingTuneModal";
 import { StrategyHistoryModal } from "../StrategyHistoryModal";
+import { ShareStrategyModal } from "../ShareStrategyModal";
 import { AppSplitModal } from "../AppSplitModal";
 import { CustomConfigGateModal } from "../CustomConfigGateModal";
 import { NavTab } from "../Sidebar";
@@ -220,6 +222,13 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     const [isCustomGateOpen, setIsCustomGateOpen] = React.useState(false);
     const [isAppSplitOpen, setIsAppSplitOpen] = React.useState(false);
     const [isHistoryOpen, setIsHistoryOpen] = React.useState(false);
+    const [isShareOpen, setIsShareOpen] = React.useState(false);
+    // What «Поделиться» exports: the running strategy, or the selected
+    // one when nothing (or an ad-hoc command line) is running.
+    const shareStrategyId =
+      status.state === "running" && !status.active_custom_args && status.active_strategy
+        ? status.active_strategy
+        : selectedStrategyId;
 
     // App-split one-liner: mode + selected-app count, read from the
     // same config the modal edits; refreshed on mount and after the
@@ -640,6 +649,16 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                 <History className="h-3.5 w-3.5" />
                 <span>{t.strategyHistory.btn}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setIsShareOpen(true)}
+                disabled={!shareStrategyId}
+                title={t.share.title}
+                className="flex items-center gap-1.5 rounded-control px-3 py-1 text-xs font-medium text-ink4 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>{t.share.btn}</span>
+              </button>
             </div>
             {autoTuneError && (
               <p className="text-[11px] text-rose-400">{autoTuneError}</p>
@@ -689,6 +708,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                 : null
             }
             busy={isTransitioning || isAutoTuning || isPingTuning}
+          />
+          <ShareStrategyModal
+            open={isShareOpen}
+            strategyId={shareStrategyId || null}
+            onClose={() => setIsShareOpen(false)}
           />
           <AppSplitModal
             isOpen={isAppSplitOpen}
