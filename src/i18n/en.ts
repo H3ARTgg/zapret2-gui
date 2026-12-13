@@ -494,6 +494,8 @@ export const en: Translations = {
     autoListNote:
       "Sites the app added by itself. Removing a site here also adds it to the exclusions, so the app will not add it again.",
 
+    shownOf: "Showing {shown} of {total}",
+    showMore: "Show more",
   },
   splitTunnel: {
     title: "Tunneling Mode & Game Filter",

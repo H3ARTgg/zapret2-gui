@@ -506,6 +506,8 @@ export interface Translations {
     loadError: string;
     loadingDomains: string;
     autoListNote: string;
+    shownOf: string;
+    showMore: string;
   };
   splitTunnel: {
     title: string;

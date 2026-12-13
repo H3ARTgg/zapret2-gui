@@ -1,4 +1,11 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  useRef,
+  useDeferredValue,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Globe,
@@ -22,6 +29,9 @@ interface ListsViewProps {
   expertMode?: boolean;
 }
 
+
+/** Entries rendered at once; the rest come by «Показать ещё». */
+const DOMAIN_PAGE_SIZE = 300;
 export const ListsView: React.FC<ListsViewProps> = React.memo((_props) => {
   const { t } = useI18n();
 
@@ -104,11 +114,25 @@ export const ListsView: React.FC<ListsViewProps> = React.memo((_props) => {
     }
   }, [selectedFile, loadDomains]);
 
+  // Big lists (ipset-all.txt has ~33k entries) froze the app: every
+  // entry was rendered as a card at once and re-rendered on each
+  // keystroke. Search now runs on a deferred value and the list is
+  // rendered in pages («Показать ещё»).
+  const deferredQuery = useDeferredValue(searchQuery);
   const filteredDomains = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     if (!q) return domains;
     return domains.filter((d) => d.toLowerCase().includes(q));
-  }, [domains, searchQuery]);
+  }, [domains, deferredQuery]);
+
+  const [visibleCount, setVisibleCount] = useState(DOMAIN_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleCount(DOMAIN_PAGE_SIZE);
+  }, [selectedFile, deferredQuery]);
+  const visibleDomains = useMemo(
+    () => filteredDomains.slice(0, visibleCount),
+    [filteredDomains, visibleCount]
+  );
 
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -338,10 +362,11 @@ export const ListsView: React.FC<ListsViewProps> = React.memo((_props) => {
               <span className="text-xs">{t.domainManager.noDomainsFound}</span>
             </div>
           ) : (
+            <>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-              {filteredDomains.map((domain) => (
+              {visibleDomains.map((domain, i) => (
                 <div
-                  key={domain}
+                  key={`${i}:${domain}`}
                   className="flex items-center justify-between rounded-control border border-line bg-cardin px-3 py-2 hover:border-linestrong hover:bg-raise transition-all group"
                 >
                   <span className="truncate text-xs text-ink3 font-mono" title={domain}>
@@ -357,6 +382,23 @@ export const ListsView: React.FC<ListsViewProps> = React.memo((_props) => {
                 </div>
               ))}
             </div>
+            {filteredDomains.length > visibleDomains.length && (
+              <div className="mt-3 flex flex-col items-center gap-1.5">
+                <span className="text-[11px] text-ink5">
+                  {t.domainManager.shownOf
+                    .replace("{shown}", String(visibleDomains.length))
+                    .replace("{total}", String(filteredDomains.length))}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((n) => n + DOMAIN_PAGE_SIZE * 3)}
+                  className="rounded-control border border-line px-4 py-1.5 text-xs font-medium text-ink3 hover:text-ink hover:bg-hovert transition-colors cursor-pointer"
+                >
+                  {t.domainManager.showMore}
+                </button>
+              </div>
+            )}
+            </>
           )}
         </div>
       </div>
